@@ -98,7 +98,7 @@ describe('wrappedLineIndentExtension', () => {
     it('registers the wrapped-line indent extension with the plugin', () => {
         const extensionGroups: unknown[] = [];
         const codeMirrorWrapper: CodeMirrorControl = {
-            cm6: {} as EditorView,
+            cm6: { EditorView },
             addExtension: (extension) => {
                 extensionGroups.push(extension);
             },
