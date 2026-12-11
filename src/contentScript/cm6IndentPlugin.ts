@@ -210,7 +210,7 @@ function measureSpaceCharacterWidth(view: EditorView, target: MeasurementTarget)
         return null;
     }
 
-    const width = endCoords.left - startCoords.left;
+    const width = (endCoords.left - startCoords.left) / view.scaleX;
     return width > 0 ? width : null;
 }
 
@@ -560,7 +560,7 @@ class WrappedLineIndentPlugin implements PluginValue {
                 continue;
             }
 
-            const width = endCoords.left - startCoords.left;
+            const width = (endCoords.left - startCoords.left) / view.scaleX;
             if (width <= 0) {
                 needsRetry = true;
                 continue;

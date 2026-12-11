@@ -882,6 +882,29 @@ describe('wrappedLineIndentExtension', () => {
         dispatchSpy.mockRestore();
         view.destroy();
     });
+
+    it('divides measured prefix and space widths by view.scaleX', () => {
+        const scaleXSpy = vi.spyOn(EditorView.prototype, 'scaleX', 'get').mockReturnValue(2);
+        const view = createView('  - item');
+        coordsAtPosSpy.mockImplementation((position) => {
+            const left = position * 16;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+
+        flushMeasureCycle(view);
+
+        const lineElement = view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent');
+        expect(lineElement?.style.paddingLeft).toBe('42px');
+        expect(lineElement?.style.textIndent).toBe('-32px');
+
+        const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
+            spaceCharacterWidth: number | null;
+        };
+        expect(plugin.spaceCharacterWidth).toBe(8);
+
+        scaleXSpy.mockRestore();
+        view.destroy();
+    });
 });
 
 describe('isFullDocumentReplace', () => {

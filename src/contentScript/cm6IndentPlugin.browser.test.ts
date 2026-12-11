@@ -161,7 +161,8 @@ async function expectAligned(
     const first = line.text.startsWith('\t')
         ? lineElement!.querySelector('.cm-tab')!.getBoundingClientRect()
         : (prefixRects.find((rect) => rect.width > 0) ?? firstContentRow(view, lineNumber));
-    const contentLeft = lineElement!.getBoundingClientRect().left + lineElement!.clientLeft + linePadding;
+    const contentLeft =
+        lineElement!.getBoundingClientRect().left + (lineElement!.clientLeft + linePadding) * view.scaleX;
     expect(Math.abs(first.left - contentLeft)).toBeLessThanOrEqual(1);
 }
 
@@ -453,5 +454,13 @@ describe('hanging indentation with Joplin editor styling', () => {
         { prefix: '> ', linePadding: JOPLIN_BLOCK_QUOTE_PADDING },
     ])('aligns $prefix when a line-number gutter disables the 1px padding', async ({ prefix, linePadding }) => {
         await expectAligned(joplinView(prefix + CONTENT, '"Roboto"', [lineNumbers()]), 1, linePadding);
+    });
+
+    it('aligns wrapped content when the editor is CSS-scaled', async () => {
+        const view = createView('- ' + CONTENT, {
+            extensions: [EditorView.theme({ '&': { transform: 'scale(1.25)', transformOrigin: 'top left' } })],
+        });
+        await expect.poll(() => view.scaleX).toBeCloseTo(1.25, 2);
+        await expectAligned(view);
     });
 });
