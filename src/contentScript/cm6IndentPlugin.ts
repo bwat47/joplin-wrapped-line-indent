@@ -23,6 +23,7 @@ import type { CodeMirrorControl, MarkdownEditorContentScriptModule } from 'api/t
 const WRAPPED_LINE_CLASS = 'cm-wrapped-line-indent';
 const TASK_LIST_CHECKBOX_PATTERN = /\[[ xX]\]/;
 const INDENT_PREFIX_MARK_NODES = new Set(['QuoteMark', 'ListMark', 'TaskMarker']);
+const MEASUREMENT_EPSILON = 0.25;
 
 const measurementsChanged = StateEffect.define<void>();
 
@@ -260,6 +261,10 @@ function getMeasurementSignature(view: EditorView): string {
     return [view.defaultCharacterWidth, view.defaultLineHeight, view.scaleX, view.scaleY, view.state.tabSize].join(':');
 }
 
+function hasSignificantChange(previous: number | null | undefined, next: number): boolean {
+    return previous === null || previous === undefined || Math.abs(previous - next) > MEASUREMENT_EPSILON;
+}
+
 /**
  * Detects a transaction that replaces the whole document in one change.
  *
@@ -474,23 +479,28 @@ class WrappedLineIndentPlugin implements PluginValue {
     }
 
     private applyMeasurements(result: MeasureReadResult): void {
-        let changed = this.linePadding.value !== result.linePaddingLeft;
-        this.linePadding = { status: 'measured', value: result.linePaddingLeft };
+        const nextLinePaddingLeft = hasSignificantChange(this.linePadding.value, result.linePaddingLeft)
+            ? result.linePaddingLeft
+            : this.linePadding.value;
+        let changed = nextLinePaddingLeft !== this.linePadding.value;
+        this.linePadding = { status: 'measured', value: nextLinePaddingLeft };
 
-        if (result.spaceCharacterWidth !== null && this.spaceCharacterWidth !== result.spaceCharacterWidth) {
+        if (
+            result.spaceCharacterWidth !== null &&
+            hasSignificantChange(this.spaceCharacterWidth, result.spaceCharacterWidth)
+        ) {
             this.spaceCharacterWidth = result.spaceCharacterWidth;
             changed = true;
         }
 
         for (const { lineKey, fallbackKey, width } of result.lines) {
-            if (this.measuredLineWidths.get(lineKey) !== width) {
+            if (hasSignificantChange(this.measuredLineWidths.get(lineKey), width)) {
                 this.measuredLineWidths.set(lineKey, width);
                 changed = true;
             }
 
-            if (this.fallbackPrefixWidths.get(fallbackKey) !== width) {
+            if (hasSignificantChange(this.fallbackPrefixWidths.get(fallbackKey), width)) {
                 this.fallbackPrefixWidths.set(fallbackKey, width);
-                changed = true;
             }
         }
 

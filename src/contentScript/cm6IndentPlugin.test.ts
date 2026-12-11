@@ -905,6 +905,67 @@ describe('wrappedLineIndentExtension', () => {
         scaleXSpy.mockRestore();
         view.destroy();
     });
+
+    it('ignores subpixel measurement jitter within epsilon', () => {
+        const view = createView('- item');
+        flushMeasureCycle(view);
+
+        const dispatchSpy = vi.spyOn(view, 'dispatch');
+        coordsAtPosSpy.mockImplementation((position) => {
+            const left = position === 0 ? 0 : position * 8 + 0.2;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+
+        view.dispatch({ selection: { anchor: 3 } });
+        dispatchSpy.mockClear();
+        flushMeasureCycle(view);
+
+        expect(dispatchSpy).not.toHaveBeenCalled();
+        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.textIndent).toBe('-16px');
+
+        coordsAtPosSpy.mockImplementation((position) => {
+            const left = position === 0 ? 0 : position * 8 + 0.5;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+
+        view.dispatch({ selection: { anchor: 4 } });
+        dispatchSpy.mockClear();
+        flushMeasureCycle(view);
+
+        expect(dispatchSpy).toHaveBeenCalledTimes(1);
+        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.textIndent).toBe('-16.5px');
+
+        dispatchSpy.mockRestore();
+        view.destroy();
+    });
+
+    it('does not refresh when lines with a shared fallback prefix keep their exact widths', () => {
+        const view = createView('> - active item\n> - hidden item');
+        const firstLine = view.state.doc.line(1);
+        const secondLine = view.state.doc.line(2);
+
+        coordsAtPosSpy.mockImplementation((position) => {
+            if (position <= firstLine.to) {
+                const left = (position - firstLine.from) * 8;
+                return { left, right: left, top: 0, bottom: 16 };
+            }
+
+            const left = (position - secondLine.from) * 4;
+            return { left, right: left, top: 16, bottom: 32 };
+        });
+
+        flushMeasureCycle(view);
+
+        const dispatchSpy = vi.spyOn(view, 'dispatch');
+        view.dispatch({ selection: { anchor: firstLine.to } });
+        dispatchSpy.mockClear();
+        flushMeasureCycle(view);
+
+        expect(dispatchSpy).not.toHaveBeenCalled();
+
+        dispatchSpy.mockRestore();
+        view.destroy();
+    });
 });
 
 describe('isFullDocumentReplace', () => {
