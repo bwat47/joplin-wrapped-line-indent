@@ -463,4 +463,22 @@ describe('hanging indentation with Joplin editor styling', () => {
         await expect.poll(() => view.scaleX).toBeCloseTo(1.25, 2);
         await expectAligned(view);
     });
+
+    it('aligns list and blockquote lines with different base padding in the same document', async () => {
+        const view = joplinView(`- ${CONTENT}\n> ${CONTENT}`, '"Roboto"', [lineNumbers()]);
+        await expectAligned(view, 1, CODEMIRROR_LINE_PADDING);
+        await expectAligned(view, 2, JOPLIN_BLOCK_QUOTE_PADDING);
+    });
+
+    it('updates base padding on a full-viewport list when a gutter is toggled on', async () => {
+        const gutter = new Compartment();
+        const fullViewportList = Array.from({ length: 12 }, (_, index) => `- Item ${index + 1} ${CONTENT}`).join('\n');
+        const view = joplinView(fullViewportList, '"Roboto"', [gutter.of([])]);
+
+        await expectAligned(view, 1, JOPLIN_LINE_PADDING);
+
+        view.dispatch({ effects: gutter.reconfigure(lineNumbers()) });
+        await afterMeasureCycle(view);
+        await expectAligned(view, 1, CODEMIRROR_LINE_PADDING);
+    });
 });

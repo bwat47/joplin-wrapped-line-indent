@@ -1,7 +1,7 @@
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { forceParsing, syntaxTreeAvailable } from '@codemirror/language';
 import { Compartment, EditorState, StateEffect, type ChangeSpec, type Extension } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { Decoration, EditorView } from '@codemirror/view';
 import { vi, type MockInstance } from 'vitest';
 
 import type { CodeMirrorControl } from 'api/types';
@@ -964,6 +964,50 @@ describe('wrappedLineIndentExtension', () => {
         expect(dispatchSpy).not.toHaveBeenCalled();
 
         dispatchSpy.mockRestore();
+        view.destroy();
+    });
+
+    it('measures base padding per line class when themed blockquotes share a document with lists', () => {
+        styleElement.textContent =
+            '.cm-editor .cm-line { padding-left: 10px !important; } .cm-editor .cm-line.cm-blockQuote { padding-left: 4px !important; }';
+
+        const blockQuoteDecorations = EditorView.decorations.of((view) => {
+            const quoteLine = view.state.doc.line(2);
+            return Decoration.set([Decoration.line({ attributes: { class: 'cm-blockQuote' } }).range(quoteLine.from)]);
+        });
+        const view = createView('- list item\n> quoted item', [blockQuoteDecorations]);
+
+        flushMeasureCycle(view);
+
+        const lineElements = [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')];
+        expect(lineElements.map((lineElement) => lineElement.style.paddingLeft)).toEqual(['26px', '20px']);
+        expect(lineElements.map((lineElement) => lineElement.style.textIndent)).toEqual(['-16px', '-16px']);
+
+        view.destroy();
+    });
+
+    it('updates base padding when all visible lines are decorated and line padding changes', () => {
+        const view = createView('- first item\n- second item');
+        flushMeasureCycle(view);
+
+        expect(
+            [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')].map((line) => line.style.paddingLeft)
+        ).toEqual(['26px', '26px']);
+
+        styleElement.textContent = '.cm-editor .cm-line { padding-left: 6px !important; }';
+        const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
+            markLinePaddingStale(): void;
+            remeasureVisibleLines: boolean;
+            requestMeasure(): void;
+        };
+        plugin.markLinePaddingStale();
+        view.dispatch({ selection: { anchor: 1 } });
+        flushMeasureCycle(view);
+
+        expect(
+            [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')].map((line) => line.style.paddingLeft)
+        ).toEqual(['22px', '22px']);
+
         view.destroy();
     });
 });
