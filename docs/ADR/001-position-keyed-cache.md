@@ -60,7 +60,7 @@ Decoration rebuilding iterates only visible lines (`O(V)`, not `O(N)`), so even 
 
 ### Controlled cache growth
 
-`pruneMeasuredLineWidths` removes primary cache entries for lines no longer visible after each `buildDecorations` call. The fallback cache is intentionally not pruned — it's small (one entry per distinct prefix pattern) and serves as the warm-start approximation for lines re-entering the viewport.
+`pruneMeasurementCaches` removes primary cache entries (line widths and base paddings) for lines no longer visible after each `buildDecorations` call. The fallback cache is intentionally not pruned — it's small (one entry per distinct prefix pattern) and serves as the warm-start approximation for lines re-entering the viewport.
 
 ### Explicit invalidation
 
