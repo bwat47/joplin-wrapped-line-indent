@@ -1,5 +1,5 @@
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { forceParsing, syntaxTreeAvailable } from '@codemirror/language';
+import { codeFolding, foldEffect, forceParsing, syntaxTreeAvailable, unfoldEffect } from '@codemirror/language';
 import { Compartment, EditorState, StateEffect, type ChangeSpec, type Extension } from '@codemirror/state';
 import { Decoration, EditorView } from '@codemirror/view';
 import { vi, type MockInstance } from 'vitest';
@@ -564,7 +564,7 @@ describe('wrappedLineIndentExtension', () => {
         };
         plugin.measuredLineWidths.set('999:  - ', 40);
 
-        view.dispatch({ selection: { anchor: view.state.doc.line(1).to } });
+        view.dispatch({ changes: { from: view.state.doc.line(1).to, insert: '!' } });
 
         expect([...plugin.measuredLineWidths.keys()]).toEqual(['0:  - ']);
 
@@ -1007,6 +1007,39 @@ describe('wrappedLineIndentExtension', () => {
         expect(
             [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')].map((line) => line.style.paddingLeft)
         ).toEqual(['22px', '22px']);
+
+        view.destroy();
+    });
+
+    it('skips rebuilding decorations on pure selection updates when measurements do not change', () => {
+        const view = createView('- item with wrapped content');
+        flushMeasureCycle(view);
+
+        const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
+            buildDecorations(): unknown;
+        };
+        const buildDecorationsSpy = vi.spyOn(plugin, 'buildDecorations');
+
+        view.dispatch({ selection: { anchor: 4 } });
+        flushMeasureCycle(view);
+
+        expect(buildDecorationsSpy).not.toHaveBeenCalled();
+
+        buildDecorationsSpy.mockRestore();
+        view.destroy();
+    });
+
+    it('rebuilds decorations when a folded range intersects or uncovers a prefix', () => {
+        const view = createView('- item with wrapped content', [codeFolding()]);
+        flushMeasureCycle(view);
+
+        expect(view.dom.querySelector('.cm-wrapped-line-indent')).not.toBeNull();
+
+        view.dispatch({ effects: foldEffect.of({ from: 0, to: 4 }) });
+        expect(view.dom.querySelector('.cm-wrapped-line-indent')).toBeNull();
+
+        view.dispatch({ effects: unfoldEffect.of({ from: 0, to: 4 }) });
+        expect(view.dom.querySelector('.cm-wrapped-line-indent')).not.toBeNull();
 
         view.destroy();
     });

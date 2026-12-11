@@ -338,7 +338,7 @@ class WrappedLineIndentPlugin implements PluginValue {
 
     private readonly fallbackPrefixWidths = new Map<string, number>();
 
-    private readonly pendingMeasurements = new Map<string, MeasurementTarget>();
+    private readonly visibleTargets = new Map<string, MeasurementTarget>();
 
     // One request object, so CodeMirror runs at most one measurement per measure cycle.
     private readonly measureRequest = {
@@ -404,21 +404,32 @@ class WrappedLineIndentPlugin implements PluginValue {
             this.markLinePaddingStale();
         }
 
-        this.decorations = this.buildDecorations();
+        const shouldRebuildDecorations =
+            update.docChanged ||
+            update.viewportChanged ||
+            metricsChanged ||
+            isOwnRefresh ||
+            syntaxTree(update.startState) !== syntaxTree(update.state) ||
+            foldedRanges(update.startState) !== foldedRanges(update.state);
+
+        if (shouldRebuildDecorations) {
+            this.decorations = this.buildDecorations();
+        }
+
         this.requestMeasure();
     }
 
     public destroy(): void {
         this.destroyed = true;
 
-        this.pendingMeasurements.clear();
+        this.visibleTargets.clear();
         this.measuredLineWidths.clear();
         this.measuredLinePaddings.clear();
         this.fallbackPrefixWidths.clear();
     }
 
     private clearMeasurementCaches(): void {
-        this.pendingMeasurements.clear();
+        this.visibleTargets.clear();
         this.measuredLineWidths.clear();
         this.measuredLinePaddings.clear();
         this.fallbackPrefixWidths.clear();
@@ -426,15 +437,15 @@ class WrappedLineIndentPlugin implements PluginValue {
     }
 
     /**
-     * Decorates the visible lines with their last known measurements and queues measurement for
-     * all of them, or only for lines without a measurement when `remeasureVisibleLines` is false.
+     * Decorates the visible lines with their last known measurements and records them as
+     * measurement targets for the next measure cycle.
      */
     private buildDecorations(): DecorationSet {
         const builder = new RangeSetBuilder<Decoration>();
         const state = this.view.state;
         const visibleLineKeys = new Set<string>();
 
-        this.pendingMeasurements.clear();
+        this.visibleTargets.clear();
 
         // CodeMirror splits very long lines across several visible ranges; decorate each line once.
         let lastLineTo = -1;
@@ -479,14 +490,12 @@ class WrappedLineIndentPlugin implements PluginValue {
         const fallbackKey = getFallbackPrefixKey(prefix.text);
         const lineKey = getLineMeasurementKey(line, fallbackKey);
         const measuredWidth = this.measuredLineWidths.get(lineKey);
-        if (measuredWidth === undefined || this.remeasureVisibleLines) {
-            this.pendingMeasurements.set(lineKey, {
-                fallbackKey,
-                from: line.from,
-                leadingSpaces: /^ +/.exec(prefix.text)?.[0].length ?? 0,
-                to: prefixTo,
-            });
-        }
+        this.visibleTargets.set(lineKey, {
+            fallbackKey,
+            from: line.from,
+            leadingSpaces: /^ +/.exec(prefix.text)?.[0].length ?? 0,
+            to: prefixTo,
+        });
 
         // Prefer exact line measurements, then a recent equivalent-prefix width, then an estimate.
         const fallbackWidth = this.fallbackPrefixWidths.get(getFallbackPrefixKey(prefix.text));
@@ -518,8 +527,21 @@ class WrappedLineIndentPlugin implements PluginValue {
         }
     }
 
+    private hasUnmeasuredVisibleTarget(): boolean {
+        for (const lineKey of this.visibleTargets.keys()) {
+            if (!this.measuredLineWidths.has(lineKey)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private requestMeasure(): void {
-        if (this.pendingMeasurements.size > 0 || this.needsLinePaddingMeasurement()) {
+        const hasTargetsToMeasure = this.remeasureVisibleLines
+            ? this.visibleTargets.size > 0
+            : this.hasUnmeasuredVisibleTarget();
+        if (hasTargetsToMeasure || this.needsLinePaddingMeasurement()) {
             this.view.requestMeasure(this.measureRequest);
         }
     }
@@ -625,17 +647,21 @@ class WrappedLineIndentPlugin implements PluginValue {
     }
 
     /**
-     * Measures the lines queued by the latest `buildDecorations` call. CodeMirror runs this in
-     * its read phase, after every plugin update, so the queue always matches the current state.
+     * Measures the visible lines recorded by the latest `buildDecorations` call. CodeMirror runs
+     * this in its read phase, after every plugin update, so the targets always match the current state.
      */
     private measurePrefixes(view: EditorView): MeasureReadResult {
         const lines: MeasuredLine[] = [];
         const classPaddings = new Map<string, number>();
+        const remeasureAll = this.remeasureVisibleLines;
         this.remeasureVisibleLines = false;
         let needsRetry = false;
         const linePaddingLeft = getLinePaddingLeft(view, this.linePadding.value);
         let measuredSpaceCharacterWidth = this.spaceCharacterWidth;
-        for (const [lineKey, target] of this.pendingMeasurements) {
+        for (const [lineKey, target] of this.visibleTargets) {
+            if (!remeasureAll && this.measuredLineWidths.has(lineKey)) {
+                continue;
+            }
             const startCoords = view.coordsAtPos(target.from, 1);
             const endCoords = view.coordsAtPos(target.to, -1);
 

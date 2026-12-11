@@ -22,7 +22,7 @@ To ensure accurate values for the indentation padding, the plugin measures the e
 - **Prefix metadata**: `ParsedIndentPrefix` records the raw prefix text used for measurement.
 - **Line measurement keys**: `getLineMeasurementKey` keys exact measurements by visible line position and prefix text.
 - **Syntax exclusions**: Lines inside `CodeBlock`, `FencedCode`, `CodeInfo`, or `HorizontalRule` syntax nodes are skipped.
-- **Visible remeasurement**: Every editor update rebuilds the decorations and queues all visible prefixed lines for measurement, while the last known widths stay displayed. The one exception is the plugin's own `measurementsChanged` refresh, which queues only lines that have no measurement yet.
+- **Visible remeasurement**: `buildDecorations` runs only when the document, viewport, syntax tree, folded ranges, metrics, or measured widths change, recording all visible prefixed lines in `visibleTargets`. Every other editor update keeps the existing `DecorationSet` and still queues a remeasurement of `visibleTargets`; the plugin's own `measurementsChanged` refresh queues only lines that have no measurement yet.
 - **Tab replacement**: Tabs in measured prefixes are replaced with `TabWidget` instances that provide stable, measurable tab widths.
 
 ### 3. Measurement Pipeline
@@ -31,7 +31,7 @@ Measurements run through CodeMirror's `view.requestMeasure` read/write phases:
 
 - **Read phase (`measurePrefixes`)**: Reads the default base padding from a visible `.cm-line` (temporarily clearing inline `padding-left` when all lines are decorated) and resolves per-line base padding cached by line class list. For each pending visible line, calls `view.coordsAtPos` at the prefix start and end, then computes `(endCoords.left - startCoords.left) / view.scaleX`.
 - **Write phase**: Stores successful prefix widths in `measuredLineWidths`, per-line base paddings in `measuredLinePaddings`, updates `fallbackPrefixWidths`, records the default line padding, and queues a deduplicated microtask to dispatch `measurementsChanged` when any value changes beyond the measurement epsilon. The microtask runs after CodeMirror leaves its write phase, allowing widths to be applied before paint without waiting for another animation frame. Queued refreshes do nothing after plugin destruction.
-- **Live measurement queue**: The plugin registers one persistent measure request. Its read phase measures whatever `pendingMeasurements` holds at that moment. CodeMirror runs the read phase after every plugin update, so the queue always matches the current state and no snapshot or stale-document check is needed.
+- **Live measurement queue**: The plugin registers one persistent measure request. Its read phase measures whatever `visibleTargets` holds at that moment (all visible lines when `remeasureVisibleLines` is set, or only unmeasured lines otherwise). CodeMirror runs the read phase after every plugin update, so the targets always match the current state and no snapshot or stale-document check is needed.
 - **Pending remeasurement**: `remeasureVisibleLines` stays set from an update until a read phase has run, so the plugin's own refresh cannot drop a full remeasurement that is still queued.
 - **Retry logic**: Temporarily unavailable coordinates schedule one deferred refresh. Later refreshes come from the next editor update.
 
@@ -55,7 +55,7 @@ Tabs and spaces are measured as rendered layout:
 
 ### 6. Reactivity
 
-Prefix rendering can change without the document changing: Joplin reveals markup at the cursor and, since 3.7, toggles it on mouseup through a transaction carrying only a private state effect. The plugin therefore does not try to enumerate the triggers. Every `update` call rebuilds the decorations from the last known measurements and remeasures all visible prefixed lines. This covers document, selection, focus, viewport, geometry, syntax tree, and foreign state effect changes.
+Prefix rendering can change without the document changing: Joplin reveals markup at the cursor and, since 3.7, toggles it on mouseup through a transaction carrying only a private state effect. The plugin therefore remeasures all visible prefixed lines on every update other than its own refresh, while gating `buildDecorations` so pure selection, focus, or foreign-effect updates do not rebuild the `DecorationSet` unless a measured width or base padding actually changes.
 
 The plugin's own `measurementsChanged` refresh is the exception. It only applies widths that were just measured, so it queues measurement only for lines that still have none (and for all lines if the measurement signature changed in the same update). Remeasuring everything after it could loop.
 
