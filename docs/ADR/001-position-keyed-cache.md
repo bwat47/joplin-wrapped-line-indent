@@ -68,11 +68,11 @@ The `measurementSignature` — a composite of `defaultCharacterWidth`, `defaultL
 
 ### Live measurement queue
 
-The plugin registers one persistent measure request whose read phase measures whatever `pendingMeasurements` holds at that moment. CodeMirror runs the read phase after every plugin update, so the queue always matches the current document and viewport, and pixel widths from an old layout cannot be applied to a new document state.
+The plugin registers one persistent measure request whose read phase measures whatever `visibleTargets` holds at that moment (all visible lines when `remeasureVisibleLines` is set, or only unmeasured lines otherwise). CodeMirror runs the read phase after every plugin update, so the targets always match the current document and viewport, and pixel widths from an old layout cannot be applied to a new document state.
 
 ### Remeasuring visible lines
 
-Every editor update queues all visible prefixed lines in `pendingMeasurements` regardless of primary cache state, because Joplin can change how a prefix renders without changing the document. Only the plugin's own `measurementsChanged` refresh is limited to lines without a measurement, so applying measured widths cannot start another round.
+Every editor update sets `remeasureVisibleLines` so all visible prefixed lines in `visibleTargets` are remeasured regardless of primary cache state, because Joplin can change how a prefix renders without changing the document. Only the plugin's own `measurementsChanged` refresh is limited to lines without a measurement, so applying measured widths cannot start another round.
 
 ### Single retry budget
 
