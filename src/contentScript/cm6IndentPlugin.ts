@@ -389,6 +389,10 @@ function measurePrefix(
     target: MeasurementTarget,
     getSpaceMeasureContext: () => CanvasRenderingContext2D | null
 ): Pick<PrefixMeasurement, 'tabSpaceWidth' | 'width'> | null {
+    if (!(view.scaleX > 0)) {
+        return null;
+    }
+
     const startCoords = view.coordsAtPos(from, 1);
     const endCoords = view.coordsAtPos(target.to, -1);
     if (!startCoords || !endCoords) {
@@ -396,7 +400,7 @@ function measurePrefix(
     }
 
     const renderedWidth = (endCoords.left - startCoords.left) / view.scaleX;
-    if (renderedWidth <= 0) {
+    if (!Number.isFinite(renderedWidth) || renderedWidth <= 0) {
         return null;
     }
 
@@ -409,6 +413,10 @@ function measurePrefix(
     const tabSpaceWidth =
         (tabElement && measureSpaceWidth(tabElement, getSpaceMeasureContext())) ?? target.tabSpaceWidth;
     const width = renderedWidth + target.tabColumns * (tabSpaceWidth - target.tabSpaceWidth);
+    if (!Number.isFinite(width) || width <= 0) {
+        return null;
+    }
+
     return { tabSpaceWidth, width };
 }
 
@@ -584,7 +592,8 @@ class WrappedLineIndentPlugin implements PluginValue {
             builder.add(line.from, line.from, createLineDecoration(display.width, display.basePadding));
         }
 
-        const tabSpaceWidth = display?.tabSpaceWidth ?? this.view.defaultCharacterWidth / this.view.scaleX;
+        const scaleX = this.view.scaleX > 0 ? this.view.scaleX : 1;
+        const tabSpaceWidth = display?.tabSpaceWidth ?? this.view.defaultCharacterWidth / scaleX;
         const tabColumns = addTabReplacementDecorations(builder, line, prefix, this.view.state.tabSize, tabSpaceWidth);
         this.visibleTargets.set(line.from, { fallbackKey, tabColumns, tabSpaceWidth, to: prefixTo });
         return true;

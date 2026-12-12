@@ -950,6 +950,38 @@ describe('wrappedLineIndentExtension', () => {
         view.destroy();
     });
 
+    it('skips non-positive scaleX and non-positive corrected tab widths instead of caching invalid values', () => {
+        const scaleXSpy = vi.spyOn(EditorView.prototype, 'scaleX', 'get').mockReturnValue(0);
+        const view = createView('- parent\n\tcontinuation paragraph', [
+            EditorState.tabSize.of(4),
+            EditorView.theme({ '.cm-tab': { font: '16px serif' } }),
+        ]);
+        coordsAtPosSpy.mockImplementation(() => ({ left: 0, right: 0, top: 0, bottom: 16 }));
+
+        flushMeasureCycle(view);
+
+        expect(view.dom.querySelector('.cm-wrapped-line-indent')).toBeNull();
+        const tabWidth = view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent-tab')?.style.width ?? '';
+        expect(Number.isFinite(Number.parseFloat(tabWidth))).toBe(true);
+
+        scaleXSpy.mockReturnValue(1);
+        getContextSpy.mockReturnValue({ font: '', measureText: () => ({ width: 2 }) as TextMetrics });
+        // Report a smaller rendered width than the initial widget width so the correction goes <= 0.
+        coordsAtPosSpy.mockImplementation((position) => {
+            const line = view.state.doc.lineAt(position);
+            const left = position === line.from ? 0 : line.number === 1 ? 16 : 4;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+
+        view.dispatch({ selection: { anchor: 0 } });
+        flushMeasureCycle(view);
+
+        expect(view.dom.querySelectorAll('.cm-wrapped-line-indent')).toHaveLength(1);
+
+        scaleXSpy.mockRestore();
+        view.destroy();
+    });
+
     it('ignores subpixel measurement jitter within epsilon', () => {
         const view = createView('- item');
         flushMeasureCycle(view);
