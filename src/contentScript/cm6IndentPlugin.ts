@@ -483,14 +483,15 @@ class WrappedLineIndentPlugin implements PluginValue {
         // Joplin reveals markup at the cursor, and since 3.7 toggles it on mouseup through a
         // transaction that carries only a private state effect. The plugin's own refresh only
         // applies widths it has just measured, so remeasuring after it could loop.
-        const isOwnRefresh = update.transactions.some((transaction) =>
-            transaction.effects.some((effect) => effect.is(measurementsChanged))
-        );
-        if (!isOwnRefresh) {
+        const isRefreshTransaction = (transaction: Transaction): boolean =>
+            transaction.effects.some((effect) => effect.is(measurementsChanged));
+        const hasOwnRefresh = update.transactions.some(isRefreshTransaction);
+        const isOwnRefreshOnly = hasOwnRefresh && update.transactions.every(isRefreshTransaction);
+        if (!isOwnRefreshOnly) {
             this.incompleteMeasurementRefreshSpent = false;
         }
 
-        if (!isOwnRefresh || metricsChanged) {
+        if (!isOwnRefreshOnly || metricsChanged) {
             this.remeasureVisibleLines = true;
         }
 
@@ -502,7 +503,7 @@ class WrappedLineIndentPlugin implements PluginValue {
             update.docChanged ||
             update.viewportChanged ||
             metricsChanged ||
-            isOwnRefresh ||
+            hasOwnRefresh ||
             syntaxTree(update.startState) !== syntaxTree(update.state) ||
             foldedRanges(update.startState) !== foldedRanges(update.state);
 
