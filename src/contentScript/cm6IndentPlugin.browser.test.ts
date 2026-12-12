@@ -209,6 +209,31 @@ describe('hanging indentation in Chromium', () => {
         }
     });
 
+    it.each(['\t', ' \t'])('renders %j prefix tabs as wide as native tabs in a proportional font', async (prefix) => {
+        const tabSize = 4;
+        const view = createView(`- parent\n${prefix}${CONTENT}`, {
+            font: '"Roboto"',
+            extensions: [EditorState.tabSize.of(tabSize)],
+        });
+        await expectAligned(view, 2);
+
+        const tab = view.contentDOM.querySelector<HTMLElement>('.cm-tab')!;
+        const prefixLeft = characterRect(view, view.state.doc.line(2).from).left;
+        const tabEnd = tab.getBoundingClientRect().right - prefixLeft;
+
+        // Where the browser's own tab stops put the text after the same prefix in the same font.
+        const probe = document.createElement('div');
+        probe.style.cssText = `position: absolute; white-space: pre; tab-size: ${tabSize}; font: ${getComputedStyle(tab).font}`;
+        const marker = document.createElement('span');
+        marker.textContent = 'x';
+        probe.append(prefix, marker);
+        document.body.append(probe);
+        const nativeTabEnd = marker.getBoundingClientRect().left - probe.getBoundingClientRect().left;
+        probe.remove();
+
+        expect(Math.abs(tabEnd - nativeTabEnd)).toBeLessThanOrEqual(0.5);
+    });
+
     it('aligns proportional text and remeasures after a font change', async () => {
         const font = new Compartment();
         const view = createView('123. ' + CONTENT, {

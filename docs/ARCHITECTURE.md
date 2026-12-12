@@ -39,8 +39,9 @@ Measurements run through CodeMirror's `view.requestMeasure` read/write phases:
 Tabs and spaces are measured as rendered layout:
 
 - **Spaces**: Exact prefix widths are measured directly through character coordinates.
-- **Tabs**: Replaced by `TabWidget` with a width from `getTabReplacementWidth`, based on `view.state.tabSize` and `view.defaultCharacterWidth / view.scaleX`.
+- **Tabs**: Replaced by `TabWidget` with a width from `getTabReplacementWidth`: the tab's columns to the next tab stop (`view.state.tabSize`) times a space width. Browsers place native tab stops at `tab-size` × the width of a space (including letter and word spacing) in the tab's font, so `measureSpaceWidth` measures a space in the widget's computed font with a canvas. In proportional fonts that is much narrower than `view.defaultCharacterWidth`, which averages a run of text. Prefixes without a measured space width yet (`tabSpaceWidth` in `measuredLines` and `fallbackMeasurements`) use `view.defaultCharacterWidth / view.scaleX`.
 - **Rendered tab width**: `coordsAtPos` measures the prefix with the tab widgets in place, so measured widths include the widget widths.
+- **Same-pass tab correction**: `measurePrefix` measures the space width in the same read phase as the prefix. When it differs from the width the current widgets were sized with (`MeasurementTarget.tabSpaceWidth`), the measured prefix width is corrected by `tabColumns` × the difference, so resized widgets don't need another measure pass.
 
 ### 5. Caching and Fallbacks
 

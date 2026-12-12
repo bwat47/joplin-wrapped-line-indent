@@ -32,11 +32,16 @@ const measurementsChanged = StateEffect.define<void>();
 
 interface MeasurementTarget {
     fallbackKey: string;
+    // Tab stops the prefix's tab widgets span, and the space width they were sized with.
+    tabColumns: number;
+    tabSpaceWidth: number;
     to: number;
 }
 
 interface PrefixMeasurement {
     basePadding: number;
+    // Space width that sizes tab widgets; only set for prefixes with tabs.
+    tabSpaceWidth?: number;
     width: number;
 }
 
@@ -138,20 +143,49 @@ function isInIndentExcludedSyntax(state: EditorState, from: number, to: number):
     return false;
 }
 
+/** Replaces the prefix's tabs with fixed-width widgets and returns the tab columns they span. */
 function addTabReplacementDecorations(
     builder: RangeSetBuilder<Decoration>,
     line: Line,
     prefix: string,
-    view: EditorView
-): void {
-    const characterWidth = view.defaultCharacterWidth / view.scaleX;
+    tabSize: number,
+    spaceWidth: number
+): number {
+    let tabColumns = 0;
 
     for (let index = 0; index < prefix.length; index++) {
         if (prefix[index] === '\t') {
-            const width = getTabReplacementWidth(prefix.slice(0, index), view.state.tabSize, characterWidth);
-            builder.add(line.from + index, line.from + index + 1, Decoration.replace({ widget: new TabWidget(width) }));
+            const columns = getTabReplacementWidth(prefix.slice(0, index), tabSize, 1);
+            tabColumns += columns;
+            builder.add(
+                line.from + index,
+                line.from + index + 1,
+                Decoration.replace({ widget: new TabWidget(columns * spaceWidth) })
+            );
         }
     }
+
+    return tabColumns;
+}
+
+let spaceMeasureContext: CanvasRenderingContext2D | null = null;
+
+/**
+ * Measures the width of a space in an element's font, which browsers multiply by `tab-size` to
+ * place native tab stops. Includes letter and word spacing, which browsers add to that width.
+ * Returns null when the font can't be measured.
+ */
+function measureSpaceWidth(element: HTMLElement): number | null {
+    spaceMeasureContext ??= document.createElement('canvas').getContext('2d');
+    const style = getComputedStyle(element);
+    if (!spaceMeasureContext || !style.font) {
+        return null;
+    }
+
+    spaceMeasureContext.font = style.font;
+    const spacing = (Number.parseFloat(style.letterSpacing) || 0) + (Number.parseFloat(style.wordSpacing) || 0);
+    const width = spaceMeasureContext.measureText(' ').width + spacing;
+    return width > 0 ? width : null;
 }
 
 export function getLineDecorationStyle(width: number, linePaddingLeft: number): string {
@@ -328,6 +362,39 @@ export function isFullDocumentReplace(transaction: Transaction): boolean {
     return fullDocumentChangeCount === 1 && changeCount === 1;
 }
 
+/**
+ * Measures a prefix's rendered width, as it will render once its tab widgets are sized to the
+ * space width of their font. The widgets currently in place were sized with
+ * `target.tabSpaceWidth`, so the width is corrected for the difference in this same pass
+ * instead of waiting for another measurement after the widgets are resized.
+ */
+function measurePrefix(
+    view: EditorView,
+    from: number,
+    target: MeasurementTarget
+): Pick<PrefixMeasurement, 'tabSpaceWidth' | 'width'> | null {
+    const startCoords = view.coordsAtPos(from, 1);
+    const endCoords = view.coordsAtPos(target.to, -1);
+    if (!startCoords || !endCoords) {
+        return null;
+    }
+
+    const renderedWidth = (endCoords.left - startCoords.left) / view.scaleX;
+    if (renderedWidth <= 0) {
+        return null;
+    }
+
+    if (target.tabColumns === 0) {
+        return { width: renderedWidth };
+    }
+
+    // The widget inherits the font a native tab at the same position would use.
+    const tabElement = getLineElementAt(view, from)?.querySelector<HTMLElement>('.cm-tab');
+    const tabSpaceWidth = (tabElement && measureSpaceWidth(tabElement)) ?? target.tabSpaceWidth;
+    const width = renderedWidth + target.tabColumns * (tabSpaceWidth - target.tabSpaceWidth);
+    return { tabSpaceWidth, width };
+}
+
 class WrappedLineIndentPlugin implements PluginValue {
     public decorations: DecorationSet = Decoration.none;
 
@@ -483,18 +550,18 @@ class WrappedLineIndentPlugin implements PluginValue {
         }
 
         const fallbackKey = getFallbackPrefixKey(prefix);
-        const measured = this.getMeasuredLine(line.from, fallbackKey);
-        this.visibleTargets.set(line.from, { fallbackKey, to: prefixTo });
 
         // Prefer the line's own measurement, then the latest one for an equivalent prefix. A prefix
         // never measured before stays undecorated until the refresh that follows its measurement,
         // which lands before paint.
-        const display = measured ?? this.fallbackMeasurements.get(fallbackKey);
+        const display = this.getMeasuredLine(line.from, fallbackKey) ?? this.fallbackMeasurements.get(fallbackKey);
         if (display && display.width > 0) {
             builder.add(line.from, line.from, createLineDecoration(display.width, display.basePadding));
         }
 
-        addTabReplacementDecorations(builder, line, prefix, this.view);
+        const tabSpaceWidth = display?.tabSpaceWidth ?? this.view.defaultCharacterWidth / this.view.scaleX;
+        const tabColumns = addTabReplacementDecorations(builder, line, prefix, this.view.state.tabSize, tabSpaceWidth);
+        this.visibleTargets.set(line.from, { fallbackKey, tabColumns, tabSpaceWidth, to: prefixTo });
         return true;
     }
 
@@ -538,21 +605,31 @@ class WrappedLineIndentPlugin implements PluginValue {
     private applyMeasurements(result: ReturnType<WrappedLineIndentPlugin['measurePrefixes']>): void {
         let changed = false;
 
-        for (const { basePadding, fallbackKey, from, width } of result.lines) {
+        for (const { basePadding, fallbackKey, from, tabSpaceWidth, width } of result.lines) {
             const previous = this.getMeasuredLine(from, fallbackKey);
-            const nextWidth = resolveMeasuredValue(previous?.width, width);
-            const nextBasePadding = resolveMeasuredValue(previous?.basePadding, basePadding);
-            if (!previous || nextWidth !== previous.width || nextBasePadding !== previous.basePadding) {
-                this.measuredLines.set(from, { basePadding: nextBasePadding, fallbackKey, width: nextWidth });
+            const next: LineMeasurement = {
+                basePadding: resolveMeasuredValue(previous?.basePadding, basePadding),
+                fallbackKey,
+                tabSpaceWidth,
+                width: resolveMeasuredValue(previous?.width, width),
+            };
+            if (
+                !previous ||
+                next.width !== previous.width ||
+                next.basePadding !== previous.basePadding ||
+                next.tabSpaceWidth !== previous.tabSpaceWidth
+            ) {
+                this.measuredLines.set(from, next);
                 changed = true;
             }
 
             const fallback = this.fallbackMeasurements.get(fallbackKey);
             if (
                 hasSignificantChange(fallback?.width, width) ||
-                hasSignificantChange(fallback?.basePadding, basePadding)
+                hasSignificantChange(fallback?.basePadding, basePadding) ||
+                fallback?.tabSpaceWidth !== tabSpaceWidth
             ) {
-                this.fallbackMeasurements.set(fallbackKey, { basePadding, width });
+                this.fallbackMeasurements.set(fallbackKey, { basePadding, tabSpaceWidth, width });
             }
         }
 
@@ -594,41 +671,33 @@ class WrappedLineIndentPlugin implements PluginValue {
     private measurePrefixes(view: EditorView) {
         const remeasureAll = this.remeasureVisibleLines;
         this.remeasureVisibleLines = false;
-        const measuredWidths: { fallbackKey: string; from: number; width: number }[] = [];
+        const measuredPrefixes: (Omit<LineMeasurement, 'basePadding'> & { from: number })[] = [];
         let needsRetry = false;
 
-        // Read all prefix coordinates before resolving base paddings, so cache-miss style toggles
-        // in `readBasePaddingLeft` never invalidate layout before later `coordsAtPos` calls.
+        // Read all prefix coordinates and fonts before resolving base paddings, so cache-miss style
+        // toggles in `readBasePaddingLeft` never invalidate layout before later reads.
         for (const [from, target] of this.visibleTargets) {
             if (!remeasureAll && this.getMeasuredLine(from, target.fallbackKey)) {
                 continue;
             }
-            const startCoords = view.coordsAtPos(from, 1);
-            const endCoords = view.coordsAtPos(target.to, -1);
 
-            if (!startCoords || !endCoords) {
+            const prefix = measurePrefix(view, from, target);
+            if (prefix) {
+                measuredPrefixes.push({ fallbackKey: target.fallbackKey, from, ...prefix });
+            } else {
                 needsRetry = true;
-                continue;
             }
-
-            const width = (endCoords.left - startCoords.left) / view.scaleX;
-            if (width <= 0) {
-                needsRetry = true;
-                continue;
-            }
-
-            measuredWidths.push({ fallbackKey: target.fallbackKey, from, width });
         }
 
         const lines: (LineMeasurement & { from: number })[] = [];
-        for (const { fallbackKey, from, width } of measuredWidths) {
-            const basePadding = resolveLineBasePadding(view, from, this.basePaddingsByClass);
+        for (const prefix of measuredPrefixes) {
+            const basePadding = resolveLineBasePadding(view, prefix.from, this.basePaddingsByClass);
             if (basePadding === null) {
                 needsRetry = true;
                 continue;
             }
 
-            lines.push({ basePadding, fallbackKey, from, width });
+            lines.push({ basePadding, ...prefix });
         }
 
         return { lines, needsRetry };

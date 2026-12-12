@@ -50,6 +50,8 @@ describe('wrappedLineIndentExtension', () => {
     let nextFrameId: number;
     let microtaskCallbacks: VoidFunction[];
     let coordsAtPosSpy: MockInstance<EditorView['coordsAtPos']>;
+    // jsdom has no canvas, so space widths are unavailable unless a test provides a context.
+    let getContextSpy: MockInstance<() => Partial<CanvasRenderingContext2D> | null>;
     let styleElement: HTMLStyleElement;
 
     const flushMicrotasks = () => {
@@ -78,6 +80,10 @@ describe('wrappedLineIndentExtension', () => {
             return { left, right: left, top: 0, bottom: 16 };
         });
 
+        getContextSpy = (
+            vi.spyOn(HTMLCanvasElement.prototype, 'getContext') as unknown as typeof getContextSpy
+        ).mockReturnValue(null);
+
         styleElement = document.createElement('style');
         styleElement.textContent = '.cm-editor .cm-line { padding-left: 10px !important; }';
         document.head.append(styleElement);
@@ -85,6 +91,7 @@ describe('wrappedLineIndentExtension', () => {
 
     afterEach(() => {
         coordsAtPosSpy.mockRestore();
+        getContextSpy.mockRestore();
         styleElement.remove();
         document.body.replaceChildren();
         vi.unstubAllGlobals();
@@ -695,6 +702,39 @@ describe('wrappedLineIndentExtension', () => {
 
         expect(continuationPadding()).toBe('74px');
 
+        view.destroy();
+    });
+
+    it('sizes tab widgets to the font space width and corrects the prefix width in the same pass', () => {
+        getContextSpy.mockReturnValue({ font: '', measureText: () => ({ width: 5 }) as TextMetrics });
+        const view = createView('- parent\n\tcontinuation paragraph', [
+            EditorState.tabSize.of(4),
+            // jsdom computes only declared styles, so give the tab widget a font directly.
+            EditorView.theme({ '.cm-tab': { font: '16px serif' } }),
+        ]);
+        // Render the tab prefix as wide as its widget currently is.
+        coordsAtPosSpy.mockImplementation((position) => {
+            const line = view.state.doc.lineAt(position);
+            const tab =
+                line.number === 2 && position > line.from ? view.dom.querySelector<HTMLElement>('.cm-tab') : null;
+            const left = tab ? Number.parseFloat(tab.style.width) : (position - line.from) * 8;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+        const dispatchSpy = vi.spyOn(view, 'dispatch');
+
+        flushMeasureCycle(view);
+
+        expect(view.dom.querySelector<HTMLElement>('.cm-tab')?.style.width).toBe('20px');
+        expect(view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')[1]?.style.paddingLeft).toBe('30px');
+        expect(dispatchSpy).toHaveBeenCalledTimes(1);
+
+        // The remeasure with resized widgets confirms the corrected width.
+        view.dispatch({ selection: { anchor: 0 } });
+        dispatchSpy.mockClear();
+        flushMeasureCycle(view);
+        expect(dispatchSpy).not.toHaveBeenCalled();
+
+        dispatchSpy.mockRestore();
         view.destroy();
     });
 
