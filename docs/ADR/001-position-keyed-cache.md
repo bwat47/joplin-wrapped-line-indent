@@ -92,7 +92,7 @@ When `coordsAtPos` returns null (layout not yet stable), `needsRetry` is set and
 **Negative:**
 
 - Lines scrolling off-screen lose their primary cache entry and require a re-measurement round-trip on return (covered by the fallback, but a cost prefix-only caching doesn't incur).
-- The fallback cascade (`measuredWidth ?? fallbackWidth ?? estimatedWidth`) in `addDecorationsForLine` must be understood by maintainers. Incorrect changes to cache key normalization (e.g. the checkbox pattern) can silently reintroduce flicker.
+- The fallback cascade (own measurement, then fallback measurement) in `addDecorationsForLine` must be understood by maintainers. Incorrect changes to cache key normalization (e.g. the checkbox pattern) can silently reintroduce flicker.
 
 ---
 
@@ -104,5 +104,7 @@ This narrows the fallback cache's role described under "Why the fallback cache i
 
 - Lines scrolling into the viewport, whose primary entries were pruned. A missing or wrong width there changes line heights above CodeMirror's scroll anchor, after its measure loop has already corrected the scroll position.
 - New lines and changed prefixes, such as a split list item or an indent change.
+
+The character-width estimate that used to back the fallback for never-measured prefixes was removed for the same reason: its value never reached the screen. The fallback cache now stores base padding alongside width, which also removed the shared default line padding the estimate needed.
 
 Before this change, every keystroke left the visible lines below the edit without a primary entry, so each remeasure reported a change and dispatched a `measurementsChanged` refresh. Mapped keys let that remeasure confirm the existing values without a refresh.

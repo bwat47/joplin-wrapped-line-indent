@@ -464,6 +464,25 @@ describe('hanging indentation with Joplin editor styling', () => {
         await expectAligned(view);
     });
 
+    it('decorates a never-measured prefix before the next paint', async () => {
+        const view = createView('- ' + CONTENT);
+        await expectAligned(view);
+
+        view.dispatch({ changes: { from: view.state.doc.length, insert: '\n1. ' + CONTENT } });
+        const lineAt = (lineNumber: number) =>
+            view.domAtPos(view.state.doc.line(lineNumber).from).node.parentElement?.closest('.cm-line');
+        // No fallback exists for `1. `, so the new line starts undecorated.
+        expect(lineAt(2)?.classList.contains('cm-wrapped-line-indent')).toBe(false);
+
+        // CodeMirror scheduled its measure frame during the dispatch, so this callback runs after it
+        // and after the refresh microtask, but before the browser paints that frame.
+        const decoratedBeforePaint = await new Promise<boolean | undefined>((resolve) => {
+            requestAnimationFrame(() => resolve(lineAt(2)?.classList.contains('cm-wrapped-line-indent')));
+        });
+        expect(decoratedBeforePaint).toBe(true);
+        await expectAligned(view, 2);
+    });
+
     it('aligns list and blockquote lines with different base padding in the same document', async () => {
         const view = joplinView(`- ${CONTENT}\n> ${CONTENT}`, '"Roboto"', [lineNumbers()]);
         await expectAligned(view, 1, CODEMIRROR_LINE_PADDING);

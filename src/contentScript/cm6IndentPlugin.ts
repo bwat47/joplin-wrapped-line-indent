@@ -35,10 +35,13 @@ interface MeasurementTarget {
     to: number;
 }
 
-interface LineMeasurement {
+interface PrefixMeasurement {
     basePadding: number;
-    fallbackKey: string;
     width: number;
+}
+
+interface LineMeasurement extends PrefixMeasurement {
+    fallbackKey: string;
 }
 
 class TabWidget extends WidgetType {
@@ -151,20 +154,6 @@ function addTabReplacementDecorations(
     }
 }
 
-function estimatePrefixWidth(prefix: string, view: EditorView): number {
-    const characterWidth = view.defaultCharacterWidth / view.scaleX;
-    let width = 0;
-
-    for (let index = 0; index < prefix.length; index++) {
-        width +=
-            prefix[index] === '\t'
-                ? getTabReplacementWidth(prefix.slice(0, index), view.state.tabSize, characterWidth)
-                : characterWidth;
-    }
-
-    return width;
-}
-
 export function getLineDecorationStyle(width: number, linePaddingLeft: number): string {
     const paddingLeft = width + linePaddingLeft;
 
@@ -189,7 +178,7 @@ function getLineClassKey(lineElement: HTMLElement): string {
     return classes.join(' ');
 }
 
-function readBasePaddingLeft(lineElement: HTMLElement, fallbackPaddingLeft: number): number {
+function readBasePaddingLeft(lineElement: HTMLElement): number {
     const inlinePaddingLeft = lineElement.classList.contains(WRAPPED_LINE_CLASS) ? lineElement.style.paddingLeft : '';
     if (inlinePaddingLeft) {
         lineElement.style.paddingLeft = '';
@@ -201,7 +190,7 @@ function readBasePaddingLeft(lineElement: HTMLElement, fallbackPaddingLeft: numb
         lineElement.style.paddingLeft = inlinePaddingLeft;
     }
 
-    return Number.isFinite(paddingLeft) ? paddingLeft : fallbackPaddingLeft;
+    return Number.isFinite(paddingLeft) ? paddingLeft : 0;
 }
 
 function findUndecoratedLineWithClassKey(view: EditorView, classKey: string): HTMLElement | null {
@@ -223,8 +212,7 @@ function findUndecoratedLineWithClassKey(view: EditorView, classKey: string): HT
 function getCachedBasePaddingLeft(
     view: EditorView,
     lineElement: HTMLElement,
-    classPaddings: Map<string, number>,
-    fallbackPaddingLeft: number
+    classPaddings: Map<string, number>
 ): number {
     const classKey = getLineClassKey(lineElement);
     const cached = classPaddings.get(classKey);
@@ -236,35 +224,14 @@ function getCachedBasePaddingLeft(
         lineElement.classList.contains(WRAPPED_LINE_CLASS) && lineElement.style.paddingLeft
             ? (findUndecoratedLineWithClassKey(view, classKey) ?? lineElement)
             : lineElement;
-    const paddingLeft = readBasePaddingLeft(sampleLine, fallbackPaddingLeft);
+    const paddingLeft = readBasePaddingLeft(sampleLine);
     classPaddings.set(classKey, paddingLeft);
     return paddingLeft;
 }
 
-function getLinePaddingLeft(view: EditorView, classPaddings: Map<string, number>, fallbackPaddingLeft: number): number {
-    const lineElement =
-        view.contentDOM.querySelector<HTMLElement>('.cm-line[class="cm-line"]') ??
-        view.contentDOM.querySelector<HTMLElement>(`.cm-line:not(.${WRAPPED_LINE_CLASS})`) ??
-        view.contentDOM.querySelector<HTMLElement>('.cm-line');
-    if (!lineElement) {
-        return fallbackPaddingLeft;
-    }
-
-    return getCachedBasePaddingLeft(view, lineElement, classPaddings, fallbackPaddingLeft);
-}
-
-function resolveLineBasePadding(
-    view: EditorView,
-    position: number,
-    classPaddings: Map<string, number>,
-    defaultPaddingLeft: number
-): number {
+function resolveLineBasePadding(view: EditorView, position: number, classPaddings: Map<string, number>): number | null {
     const lineElement = getLineElementAt(view, position);
-    if (!lineElement) {
-        return defaultPaddingLeft;
-    }
-
-    return getCachedBasePaddingLeft(view, lineElement, classPaddings, defaultPaddingLeft);
+    return lineElement ? getCachedBasePaddingLeft(view, lineElement, classPaddings) : null;
 }
 
 function createLineDecoration(width: number, linePaddingLeft: number): Decoration {
@@ -313,8 +280,8 @@ function getMeasurementSignature(view: EditorView): string {
     return [view.defaultCharacterWidth, view.defaultLineHeight, view.scaleX, view.scaleY, view.state.tabSize].join(':');
 }
 
-function hasSignificantChange(previous: number | null | undefined, next: number): boolean {
-    return previous === null || previous === undefined || Math.abs(previous - next) > MEASUREMENT_EPSILON;
+function hasSignificantChange(previous: number | undefined, next: number): boolean {
+    return previous === undefined || Math.abs(previous - next) > MEASUREMENT_EPSILON;
 }
 
 function resolveMeasuredValue(previous: number | undefined, next: number): number {
@@ -369,7 +336,8 @@ class WrappedLineIndentPlugin implements PluginValue {
     // Exact measurements by line start, moved through document changes so edits keep them.
     private measuredLines = new Map<number, LineMeasurement>();
 
-    private readonly fallbackPrefixWidths = new Map<string, number>();
+    // Latest measurement by normalized prefix, shown until a line has its own measurement.
+    private readonly fallbackMeasurements = new Map<string, PrefixMeasurement>();
 
     // Base padding by line class list. Kept across document edits; cleared when styles may change.
     private readonly basePaddingsByClass = new Map<string, number>();
@@ -397,10 +365,6 @@ class WrappedLineIndentPlugin implements PluginValue {
 
     private refreshScheduled = false;
 
-    private defaultLinePadding: number | null = null;
-
-    private linePaddingStale = true;
-
     public constructor(private readonly view: EditorView) {
         this.measurementSignature = getMeasurementSignature(view);
         this.decorations = this.buildDecorations();
@@ -412,8 +376,7 @@ class WrappedLineIndentPlugin implements PluginValue {
         const metricsChanged = nextMeasurementSignature !== this.measurementSignature;
         if (metricsChanged) {
             this.measurementSignature = nextMeasurementSignature;
-            this.fallbackPrefixWidths.clear();
-            this.linePaddingStale = true;
+            this.fallbackMeasurements.clear();
         }
 
         if (update.transactions.some(isFullDocumentReplace)) {
@@ -435,10 +398,6 @@ class WrappedLineIndentPlugin implements PluginValue {
 
         if (!isOwnRefresh || metricsChanged) {
             this.remeasureVisibleLines = true;
-        }
-
-        if (update.geometryChanged) {
-            this.linePaddingStale = true;
         }
 
         if (metricsChanged || mayChangeLineStyles(update)) {
@@ -468,9 +427,8 @@ class WrappedLineIndentPlugin implements PluginValue {
     private clearMeasurementCaches(): void {
         this.visibleTargets.clear();
         this.measuredLines.clear();
-        this.fallbackPrefixWidths.clear();
+        this.fallbackMeasurements.clear();
         this.basePaddingsByClass.clear();
-        this.linePaddingStale = true;
     }
 
     /**
@@ -528,16 +486,12 @@ class WrappedLineIndentPlugin implements PluginValue {
         const measured = this.getMeasuredLine(line.from, fallbackKey);
         this.visibleTargets.set(line.from, { fallbackKey, to: prefixTo });
 
-        // Prefer exact line measurements, then a recent equivalent-prefix width, then an estimate.
-        const fallbackWidth = this.fallbackPrefixWidths.get(fallbackKey);
-        let decorationWidth = measured?.width ?? fallbackWidth;
-        if (decorationWidth === undefined && this.defaultLinePadding !== null) {
-            decorationWidth = estimatePrefixWidth(prefix, this.view);
-        }
-
-        if (decorationWidth !== undefined && decorationWidth > 0) {
-            const linePaddingLeft = measured?.basePadding ?? this.defaultLinePadding ?? 0;
-            builder.add(line.from, line.from, createLineDecoration(decorationWidth, linePaddingLeft));
+        // Prefer the line's own measurement, then the latest one for an equivalent prefix. A prefix
+        // never measured before stays undecorated until the refresh that follows its measurement,
+        // which lands before paint.
+        const display = measured ?? this.fallbackMeasurements.get(fallbackKey);
+        if (display && display.width > 0) {
+            builder.add(line.from, line.from, createLineDecoration(display.width, display.basePadding));
         }
 
         addTabReplacementDecorations(builder, line, prefix, this.view);
@@ -576,14 +530,12 @@ class WrappedLineIndentPlugin implements PluginValue {
         const hasTargetsToMeasure = this.remeasureVisibleLines
             ? this.visibleTargets.size > 0
             : this.hasUnmeasuredVisibleTarget();
-        if (hasTargetsToMeasure || this.linePaddingStale) {
+        if (hasTargetsToMeasure) {
             this.view.requestMeasure(this.measureRequest);
         }
     }
 
     private applyMeasurements(result: ReturnType<WrappedLineIndentPlugin['measurePrefixes']>): void {
-        this.defaultLinePadding = resolveMeasuredValue(this.defaultLinePadding ?? undefined, result.linePaddingLeft);
-        this.linePaddingStale = false;
         let changed = false;
 
         for (const { basePadding, fallbackKey, from, width } of result.lines) {
@@ -595,8 +547,12 @@ class WrappedLineIndentPlugin implements PluginValue {
                 changed = true;
             }
 
-            if (hasSignificantChange(this.fallbackPrefixWidths.get(fallbackKey), width)) {
-                this.fallbackPrefixWidths.set(fallbackKey, width);
+            const fallback = this.fallbackMeasurements.get(fallbackKey);
+            if (
+                hasSignificantChange(fallback?.width, width) ||
+                hasSignificantChange(fallback?.basePadding, basePadding)
+            ) {
+                this.fallbackMeasurements.set(fallbackKey, { basePadding, width });
             }
         }
 
@@ -664,19 +620,18 @@ class WrappedLineIndentPlugin implements PluginValue {
             measuredWidths.push({ fallbackKey: target.fallbackKey, from, width });
         }
 
-        const linePaddingLeft = getLinePaddingLeft(view, this.basePaddingsByClass, this.defaultLinePadding ?? 0);
-        const lines = measuredWidths.map(({ fallbackKey, from, width }) => ({
-            basePadding: resolveLineBasePadding(view, from, this.basePaddingsByClass, linePaddingLeft),
-            fallbackKey,
-            from,
-            width,
-        }));
+        const lines: (LineMeasurement & { from: number })[] = [];
+        for (const { fallbackKey, from, width } of measuredWidths) {
+            const basePadding = resolveLineBasePadding(view, from, this.basePaddingsByClass);
+            if (basePadding === null) {
+                needsRetry = true;
+                continue;
+            }
 
-        return {
-            linePaddingLeft,
-            lines,
-            needsRetry,
-        };
+            lines.push({ basePadding, fallbackKey, from, width });
+        }
+
+        return { lines, needsRetry };
     }
 }
 

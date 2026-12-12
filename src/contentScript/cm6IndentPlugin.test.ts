@@ -131,14 +131,15 @@ describe('wrappedLineIndentExtension', () => {
         const view = createView('- first item\n- second item');
         flushMeasureCycle(view);
 
-        const plugin = view.plugin(wrappedLineIndentExtension);
-        (
-            plugin as unknown as {
-                linePadding: { status: 'unknown' | 'stale' | 'measured'; value: number };
-                requestMeasure(): void;
-            }
-        ).linePadding = { status: 'stale', value: 10 };
-        (plugin as unknown as { requestMeasure(): void }).requestMeasure();
+        // Force the base padding to be read again while every visible line carries inline padding.
+        const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
+            basePaddingsByClass: Map<string, number>;
+            remeasureVisibleLines: boolean;
+            requestMeasure(): void;
+        };
+        plugin.basePaddingsByClass.clear();
+        plugin.remeasureVisibleLines = true;
+        plugin.requestMeasure();
         flushMeasureCycle(view);
 
         const lineElements = [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')];
@@ -507,18 +508,18 @@ describe('wrappedLineIndentExtension', () => {
         flushMeasureCycle(view);
 
         const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
-            fallbackPrefixWidths: Map<string, number>;
+            fallbackMeasurements: Map<string, { basePadding: number; width: number }>;
             measuredLines: Map<number, { basePadding: number; fallbackKey: string; width: number }>;
         };
         expect(plugin.measuredLines.size).toBe(1);
-        expect(plugin.fallbackPrefixWidths.size).toBe(1);
+        expect(plugin.fallbackMeasurements.size).toBe(1);
 
         view.dispatch({
             changes: { from: view.state.doc.line(1).to, insert: 'x' },
         });
 
         expect(plugin.measuredLines.size).toBe(1);
-        expect(plugin.fallbackPrefixWidths.size).toBe(1);
+        expect(plugin.fallbackMeasurements.size).toBe(1);
 
         view.destroy();
     });
@@ -574,22 +575,22 @@ describe('wrappedLineIndentExtension', () => {
         flushMeasureCycle(view);
 
         const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
-            fallbackPrefixWidths: Map<string, number>;
+            fallbackMeasurements: Map<string, { basePadding: number; width: number }>;
             measuredLines: Map<number, { basePadding: number; fallbackKey: string; width: number }>;
         };
         expect(plugin.measuredLines.size).toBe(1);
-        expect(plugin.fallbackPrefixWidths.size).toBe(1);
+        expect(plugin.fallbackMeasurements.size).toBe(1);
 
         view.dispatch({
             changes: { from: 0, to: view.state.doc.length, insert: '  - replacement item' },
         });
 
         expect(plugin.measuredLines.size).toBe(0);
-        expect(plugin.fallbackPrefixWidths.size).toBe(0);
+        expect(plugin.fallbackMeasurements.size).toBe(0);
 
         flushMeasureCycle(view);
         expect(plugin.measuredLines.size).toBe(1);
-        expect(plugin.fallbackPrefixWidths.size).toBe(1);
+        expect(plugin.fallbackMeasurements.size).toBe(1);
 
         view.destroy();
     });
@@ -611,20 +612,21 @@ describe('wrappedLineIndentExtension', () => {
         view.destroy();
     });
 
-    it('keeps list lines decorated immediately after indenting to an unmeasured prefix', () => {
+    it('decorates a newly indented prefix in the measure cycle after the edit', () => {
         const view = createView('- item');
         flushMeasureCycle(view);
 
         view.dispatch({
             changes: { from: view.state.doc.line(1).from, insert: '  ' },
         });
+        flushMeasureCycle(view);
 
-        expect(view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')).toHaveLength(1);
+        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.paddingLeft).toBe('42px');
 
         view.destroy();
     });
 
-    it('uses a fallback estimate when one visible line is temporarily unavailable', () => {
+    it('uses the fallback measurement when one visible line is temporarily unavailable', () => {
         const view = createView('  - first item\n  - second item');
         const secondLine = view.state.doc.line(2);
 
@@ -752,7 +754,7 @@ describe('wrappedLineIndentExtension', () => {
         });
 
         flushMeasureCycle(view);
-        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.paddingLeft).toBe('38px');
+        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')).toBeNull();
         expect(dispatchSpy).toHaveBeenCalledTimes(1);
 
         measurementAvailable = true;
@@ -813,7 +815,7 @@ describe('wrappedLineIndentExtension', () => {
 
         flushMeasureCycle(view);
         expect(dispatchSpy).toHaveBeenCalledTimes(1);
-        expect(view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')).toHaveLength(1);
+        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')).toBeNull();
 
         flushMeasureCycle(view);
         expect(dispatchSpy).toHaveBeenCalledTimes(1);
@@ -1114,58 +1116,6 @@ describe('wrappedLineIndentExtension', () => {
 
         getComputedStyleSpy.mockRestore();
         styleObserver.disconnect();
-        view.destroy();
-    });
-
-    it('prefers a plain cm-line over styled undecorated lines for default padding', () => {
-        styleElement.textContent =
-            '.cm-editor .cm-line { padding-left: 10px !important; } .cm-editor .cm-line.cm-codeBlock { padding-left: 24px !important; }';
-
-        const codeBlockDecorations = EditorView.decorations.of((view) => {
-            const firstLine = view.state.doc.line(1);
-            return Decoration.set([Decoration.line({ attributes: { class: 'cm-codeBlock' } }).range(firstLine.from)]);
-        });
-        const view = createView('code line\nplain line', [codeBlockDecorations]);
-        flushMeasureCycle(view);
-
-        const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
-            defaultLinePadding: number | null;
-            linePaddingStale: boolean;
-        };
-        expect(plugin.defaultLinePadding).toBe(10);
-        expect(plugin.linePaddingStale).toBe(false);
-
-        view.destroy();
-    });
-
-    it('does not refresh decorations when only default line padding changes', () => {
-        styleElement.textContent =
-            '.cm-editor .cm-line { padding-left: 10px !important; } .cm-editor .cm-line.cm-codeBlock { padding-left: 10px !important; }';
-
-        const codeBlockDecorations = EditorView.decorations.of((view) => {
-            const firstLine = view.state.doc.line(1);
-            return Decoration.set([Decoration.line({ attributes: { class: 'cm-codeBlock' } }).range(firstLine.from)]);
-        });
-        const view = createView('code line\n- list item', [codeBlockDecorations]);
-        flushMeasureCycle(view);
-
-        styleElement.textContent =
-            '.cm-editor .cm-line { padding-left: 10px !important; } .cm-editor .cm-line.cm-codeBlock { padding-left: 24px !important; }';
-        const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
-            defaultLinePadding: number | null;
-            linePaddingStale: boolean;
-        };
-
-        const dispatchSpy = vi.spyOn(view, 'dispatch');
-        view.dispatch({ effects: StateEffect.appendConfig.of([]) });
-        dispatchSpy.mockClear();
-        flushMeasureCycle(view);
-
-        expect(dispatchSpy).not.toHaveBeenCalled();
-        expect(plugin.defaultLinePadding).toBe(24);
-        expect(plugin.linePaddingStale).toBe(false);
-
-        dispatchSpy.mockRestore();
         view.destroy();
     });
 
