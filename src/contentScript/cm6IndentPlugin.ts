@@ -623,14 +623,12 @@ class WrappedLineIndentPlugin implements PluginValue {
                 changed = true;
             }
 
-            const fallback = this.fallbackMeasurements.get(fallbackKey);
-            if (
-                hasSignificantChange(fallback?.width, width) ||
-                hasSignificantChange(fallback?.basePadding, basePadding) ||
-                fallback?.tabSpaceWidth !== tabSpaceWidth
-            ) {
-                this.fallbackMeasurements.set(fallbackKey, { basePadding, tabSpaceWidth, width });
-            }
+            // Store the resolved values, so the fallback matches the line it was measured on.
+            this.fallbackMeasurements.set(fallbackKey, {
+                basePadding: next.basePadding,
+                tabSpaceWidth,
+                width: next.width,
+            });
         }
 
         const shouldRefreshForIncompleteMeasurement = result.needsRetry && !this.incompleteMeasurementRefreshSpent;

@@ -981,6 +981,35 @@ describe('wrappedLineIndentExtension', () => {
         view.destroy();
     });
 
+    it('keeps the fallback consistent with the line width retained within epsilon', () => {
+        const view = createView('- first\n- second\nplain text');
+        coordsAtPosSpy.mockImplementation((position) => {
+            const line = view.state.doc.lineAt(position);
+            const left = position === line.from ? 0 : 16;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+        flushMeasureCycle(view);
+
+        // The first line changes beyond epsilon; the second jitters within it and keeps 16px.
+        coordsAtPosSpy.mockImplementation((position) => {
+            const line = view.state.doc.lineAt(position);
+            const left = position === line.from ? 0 : line.number === 1 ? 16.5 : 16.2;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+        view.dispatch({ selection: { anchor: 3 } });
+        flushMeasureCycle(view);
+
+        // Keep the new line unmeasured so it shows the fallback, last set by the second line.
+        coordsAtPosSpy.mockReturnValue(null);
+        view.dispatch({ changes: { from: view.state.doc.line(3).from, insert: '- ' } });
+
+        expect(
+            [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')].map((line) => line.style.textIndent)
+        ).toEqual(['-16.5px', '-16px', '-16px']);
+
+        view.destroy();
+    });
+
     it('does not refresh when lines with a shared fallback prefix keep their exact widths', () => {
         const view = createView('> - active item\n> - hidden item');
         const firstLine = view.state.doc.line(1);
