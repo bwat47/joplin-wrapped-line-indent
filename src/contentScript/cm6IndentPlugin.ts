@@ -253,7 +253,9 @@ function findUndecoratedLineWithClassKey(view: EditorView, classKey: string): HT
  * Returns the base padding for a line's class list, reading the DOM only on a cache miss.
  * Prefers an undecorated line with the same class list to avoid rewriting inline styles, which
  * CodeMirror's mutation observer reports; falls back to briefly clearing the inline style only
- * when every matching line is already decorated.
+ * when every matching line is already decorated. That fallback is cheap: an attribute-only
+ * mutation makes CodeMirror schedule one extra measure frame and rewrite the line's attributes,
+ * but it doesn't run a plugin update or remeasure prefixes.
  */
 function getCachedBasePaddingLeft(
     view: EditorView,
@@ -636,6 +638,9 @@ class WrappedLineIndentPlugin implements PluginValue {
             }
 
             // Store the resolved values, so the fallback matches the line it was measured on.
+            // Base padding depends on the line's class list, not its prefix, so a line with the same
+            // prefix but different classes (such as an active or themed line) can show another
+            // class list's padding from the fallback. Its own measurement replaces it before paint.
             this.fallbackMeasurements.set(fallbackKey, {
                 basePadding: next.basePadding,
                 tabSpaceWidth,
