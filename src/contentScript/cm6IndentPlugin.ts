@@ -23,6 +23,8 @@ import type { SyntaxNode } from '@lezer/common';
 import type { CodeMirrorControl, MarkdownEditorContentScriptModule } from 'api/types';
 
 const WRAPPED_LINE_CLASS = 'cm-wrapped-line-indent';
+// Distinguishes prefix tab widgets from native tabs, which CodeMirror also renders as `.cm-tab`.
+const TAB_WIDGET_CLASS = 'cm-wrapped-line-indent-tab';
 const TASK_LIST_CHECKBOX_PATTERN = /\[[ xX]\]/;
 const INDENT_PREFIX_MARK_NODES = new Set(['QuoteMark', 'ListMark', 'TaskMarker']);
 const INDENT_EXCLUDED_NODES = new Set(['CodeBlock', 'FencedCode', 'CodeInfo', 'HorizontalRule']);
@@ -61,7 +63,8 @@ class TabWidget extends WidgetType {
     public toDOM(): HTMLElement {
         const element = document.createElement('span');
         element.textContent = '\t';
-        element.className = 'cm-tab';
+        // `cm-tab` keeps CodeMirror's inline-block tab styling, which the fixed width needs.
+        element.className = `cm-tab ${TAB_WIDGET_CLASS}`;
         element.style.width = `${this.width}px`;
         return element;
     }
@@ -389,7 +392,7 @@ function measurePrefix(
     }
 
     // The widget inherits the font a native tab at the same position would use.
-    const tabElement = getLineElementAt(view, from)?.querySelector<HTMLElement>('.cm-tab');
+    const tabElement = getLineElementAt(view, from)?.querySelector<HTMLElement>(`.${TAB_WIDGET_CLASS}`);
     const tabSpaceWidth = (tabElement && measureSpaceWidth(tabElement)) ?? target.tabSpaceWidth;
     const width = renderedWidth + target.tabColumns * (tabSpaceWidth - target.tabSpaceWidth);
     return { tabSpaceWidth, width };

@@ -716,7 +716,9 @@ describe('wrappedLineIndentExtension', () => {
         coordsAtPosSpy.mockImplementation((position) => {
             const line = view.state.doc.lineAt(position);
             const tab =
-                line.number === 2 && position > line.from ? view.dom.querySelector<HTMLElement>('.cm-tab') : null;
+                line.number === 2 && position > line.from
+                    ? view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent-tab')
+                    : null;
             const left = tab ? Number.parseFloat(tab.style.width) : (position - line.from) * 8;
             return { left, right: left, top: 0, bottom: 16 };
         });
@@ -724,7 +726,7 @@ describe('wrappedLineIndentExtension', () => {
 
         flushMeasureCycle(view);
 
-        expect(view.dom.querySelector<HTMLElement>('.cm-tab')?.style.width).toBe('20px');
+        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent-tab')?.style.width).toBe('20px');
         expect(view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')[1]?.style.paddingLeft).toBe('30px');
         expect(dispatchSpy).toHaveBeenCalledTimes(1);
 
