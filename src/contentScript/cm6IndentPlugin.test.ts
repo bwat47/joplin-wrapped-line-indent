@@ -1174,54 +1174,6 @@ describe('wrappedLineIndentExtension', () => {
         view.destroy();
     });
 
-    it('reads base padding from an undecorated line with the same classes instead of toggling inline styles', () => {
-        styleElement.textContent =
-            '.cm-editor .cm-line { padding-left: 10px !important; } .cm-editor .cm-line.cm-blockQuote { padding-left: 4px !important; }';
-
-        const blockQuoteDecorations = EditorView.decorations.of((view) => {
-            const secondLine = view.state.doc.line(2);
-            const thirdLine = view.state.doc.line(3);
-            return Decoration.set([
-                Decoration.line({ attributes: { class: 'cm-blockQuote' } }).range(secondLine.from),
-                Decoration.line({ attributes: { class: 'cm-blockQuote' } }).range(thirdLine.from),
-            ]);
-        });
-        const view = createView('plain line\n> quoted item\nundecorated quote line', [blockQuoteDecorations]);
-        flushMeasureCycle(view);
-
-        const decoratedLine = view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent');
-        const undecoratedLine = view.dom.querySelector<HTMLElement>(
-            '.cm-line.cm-blockQuote:not(.cm-wrapped-line-indent)'
-        );
-        expect(decoratedLine?.style.paddingLeft).toBe('20px');
-        expect(undecoratedLine).not.toBeNull();
-
-        const styleObserver = new MutationObserver(() => {});
-        styleObserver.observe(view.contentDOM, { attributeFilter: ['style'], subtree: true });
-        const getComputedStyleSpy = vi.spyOn(window, 'getComputedStyle');
-
-        view.dispatch({ effects: StateEffect.appendConfig.of([]) });
-        flushMeasureCycle(view);
-
-        expect(styleObserver.takeRecords()).toEqual([]);
-        const computedLineElements = getComputedStyleSpy.mock.calls
-            .map(([element]) => element)
-            .filter((element) => element.classList.contains('cm-line'));
-        expect(computedLineElements).toContain(undecoratedLine);
-        expect(computedLineElements).not.toContain(decoratedLine);
-
-        styleElement.textContent =
-            '.cm-editor .cm-line { padding-left: 10px !important; } .cm-editor .cm-line.cm-blockQuote { padding-left: 12px !important; }';
-        view.dispatch({ effects: StateEffect.appendConfig.of([]) });
-        flushMeasureCycle(view);
-
-        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.paddingLeft).toBe('28px');
-
-        getComputedStyleSpy.mockRestore();
-        styleObserver.disconnect();
-        view.destroy();
-    });
-
     it('skips rebuilding decorations on pure selection updates when measurements do not change', () => {
         const view = createView('- item with wrapped content');
         flushMeasureCycle(view);

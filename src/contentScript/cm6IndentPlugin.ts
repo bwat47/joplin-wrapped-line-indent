@@ -240,47 +240,27 @@ function readBasePaddingLeft(lineElement: HTMLElement): number {
     return Number.isFinite(paddingLeft) ? paddingLeft : 0;
 }
 
-function findUndecoratedLineWithClassKey(view: EditorView, classKey: string): HTMLElement | null {
-    for (const candidate of view.contentDOM.querySelectorAll<HTMLElement>(`.cm-line:not(.${WRAPPED_LINE_CLASS})`)) {
-        if (getLineClassKey(candidate) === classKey) {
-            return candidate;
-        }
-    }
-
-    return null;
-}
-
 /**
  * Returns the base padding for a line's class list, reading the DOM only on a cache miss.
- * Prefers an undecorated line with the same class list to avoid rewriting inline styles, which
- * CodeMirror's mutation observer reports; falls back to briefly clearing the inline style only
- * when every matching line is already decorated. That fallback is cheap: an attribute-only
- * mutation makes CodeMirror schedule one extra measure frame and rewrite the line's attributes,
- * but it doesn't run a plugin update or remeasure prefixes.
+ * A decorated line's inline padding is cleared briefly for the read. That is cheap: an
+ * attribute-only mutation makes CodeMirror schedule one extra measure frame and rewrite the
+ * line's attributes, but it doesn't run a plugin update or remeasure prefixes.
  */
-function getCachedBasePaddingLeft(
-    view: EditorView,
-    lineElement: HTMLElement,
-    classPaddings: Map<string, number>
-): number {
+function getCachedBasePaddingLeft(lineElement: HTMLElement, classPaddings: Map<string, number>): number {
     const classKey = getLineClassKey(lineElement);
     const cached = classPaddings.get(classKey);
     if (cached !== undefined) {
         return cached;
     }
 
-    const sampleLine =
-        lineElement.classList.contains(WRAPPED_LINE_CLASS) && lineElement.style.paddingLeft
-            ? (findUndecoratedLineWithClassKey(view, classKey) ?? lineElement)
-            : lineElement;
-    const paddingLeft = readBasePaddingLeft(sampleLine);
+    const paddingLeft = readBasePaddingLeft(lineElement);
     classPaddings.set(classKey, paddingLeft);
     return paddingLeft;
 }
 
 function resolveLineBasePadding(view: EditorView, position: number, classPaddings: Map<string, number>): number | null {
     const lineElement = getLineElementAt(view, position);
-    return lineElement ? getCachedBasePaddingLeft(view, lineElement, classPaddings) : null;
+    return lineElement ? getCachedBasePaddingLeft(lineElement, classPaddings) : null;
 }
 
 function createLineDecoration(width: number, linePaddingLeft: number): Decoration {
