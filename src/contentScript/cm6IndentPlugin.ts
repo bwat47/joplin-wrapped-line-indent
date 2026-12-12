@@ -51,6 +51,15 @@ interface LineMeasurement extends PrefixMeasurement {
     fallbackKey: string;
 }
 
+interface MeasuredLine extends LineMeasurement {
+    from: number;
+}
+
+interface MeasureReadResult {
+    lines: MeasuredLine[];
+    needsRetry: boolean;
+}
+
 class TabWidget extends WidgetType {
     public constructor(private readonly width: number) {
         super();
@@ -416,8 +425,8 @@ class WrappedLineIndentPlugin implements PluginValue {
 
     // One request object, so CodeMirror runs at most one measurement per measure cycle.
     private readonly measureRequest = {
-        read: (view: EditorView) => (this.destroyed ? null : this.measurePrefixes(view)),
-        write: (result: ReturnType<WrappedLineIndentPlugin['measurePrefixes']> | null): void => {
+        read: (view: EditorView): MeasureReadResult | null => (this.destroyed ? null : this.measurePrefixes(view)),
+        write: (result: MeasureReadResult | null): void => {
             if (result && !this.destroyed) {
                 this.applyMeasurements(result);
             }
@@ -605,7 +614,7 @@ class WrappedLineIndentPlugin implements PluginValue {
         }
     }
 
-    private applyMeasurements(result: ReturnType<WrappedLineIndentPlugin['measurePrefixes']>): void {
+    private applyMeasurements(result: MeasureReadResult): void {
         let changed = false;
 
         for (const { basePadding, fallbackKey, from, tabSpaceWidth, width } of result.lines) {
@@ -669,10 +678,10 @@ class WrappedLineIndentPlugin implements PluginValue {
      * Measures the visible lines recorded by the latest `buildDecorations` call. CodeMirror runs
      * this in its read phase, after every plugin update, so the targets always match the current state.
      */
-    private measurePrefixes(view: EditorView) {
+    private measurePrefixes(view: EditorView): MeasureReadResult {
         const remeasureAll = this.remeasureVisibleLines;
         this.remeasureVisibleLines = false;
-        const measuredPrefixes: (Omit<LineMeasurement, 'basePadding'> & { from: number })[] = [];
+        const measuredPrefixes: Omit<MeasuredLine, 'basePadding'>[] = [];
         let needsRetry = false;
 
         // Read all prefix coordinates and fonts before resolving base paddings, so cache-miss style
@@ -690,7 +699,7 @@ class WrappedLineIndentPlugin implements PluginValue {
             }
         }
 
-        const lines: (LineMeasurement & { from: number })[] = [];
+        const lines: MeasuredLine[] = [];
         for (const prefix of measuredPrefixes) {
             const basePadding = resolveLineBasePadding(view, prefix.from, this.basePaddingsByClass);
             if (basePadding === null) {
