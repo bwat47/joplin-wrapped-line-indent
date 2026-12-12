@@ -508,7 +508,7 @@ describe('wrappedLineIndentExtension', () => {
 
         const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
             fallbackPrefixWidths: Map<string, number>;
-            measuredLines: Map<string, { basePadding: number; width: number }>;
+            measuredLines: Map<number, { basePadding: number; fallbackKey: string; width: number }>;
         };
         expect(plugin.measuredLines.size).toBe(1);
         expect(plugin.fallbackPrefixWidths.size).toBe(1);
@@ -523,6 +523,51 @@ describe('wrappedLineIndentExtension', () => {
         view.destroy();
     });
 
+    it('does not refresh when an edit shifts measured lines without changing their widths', () => {
+        const view = createView('- first item\n- second item\n- third item');
+        flushMeasureCycle(view);
+
+        const dispatchSpy = vi.spyOn(view, 'dispatch');
+        view.dispatch({ changes: { from: view.state.doc.line(1).to, insert: 'x' } });
+        dispatchSpy.mockClear();
+        flushMeasureCycle(view);
+
+        expect(dispatchSpy).not.toHaveBeenCalled();
+
+        dispatchSpy.mockRestore();
+        view.destroy();
+    });
+
+    it('keeps exact measurements with their lines across inserted and deleted lines', () => {
+        const view = createView('  - first item\n  - second item\n  - third item');
+        const secondLineFrom = view.state.doc.line(2).from;
+        coordsAtPosSpy.mockImplementation((position) => {
+            const line = view.state.doc.lineAt(position);
+            const offset = position - line.from;
+            // The second line renders its prefix wider than the shared fallback width,
+            // which the third line sets because it is measured last.
+            const scale = line.from === secondLineFrom ? 12 : 8;
+            return { left: offset * scale, right: offset * scale, top: 0, bottom: 16 };
+        });
+        flushMeasureCycle(view);
+        coordsAtPosSpy.mockReturnValue(null);
+
+        const paddings = () =>
+            [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')].map(
+                (line) => line.style.paddingLeft
+            );
+
+        // Enter at the start of the second line moves its measurement down with its content.
+        view.dispatch({ changes: { from: secondLineFrom, insert: '\n' } });
+        expect(paddings()).toEqual(['42px', '58px', '42px']);
+
+        // Deleting the first line drops its measurement and shifts the rest up.
+        view.dispatch({ changes: { from: 0, to: view.state.doc.line(2).from } });
+        expect(paddings()).toEqual(['58px', '42px']);
+
+        view.destroy();
+    });
+
     it('clears cached measurements after a full document replacement', () => {
         const view = createView('  - first item');
         flushMeasureCycle(view);
@@ -530,7 +575,7 @@ describe('wrappedLineIndentExtension', () => {
 
         const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
             fallbackPrefixWidths: Map<string, number>;
-            measuredLines: Map<string, { basePadding: number; width: number }>;
+            measuredLines: Map<number, { basePadding: number; fallbackKey: string; width: number }>;
         };
         expect(plugin.measuredLines.size).toBe(1);
         expect(plugin.fallbackPrefixWidths.size).toBe(1);
@@ -555,13 +600,13 @@ describe('wrappedLineIndentExtension', () => {
         flushMeasureCycle(view);
 
         const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
-            measuredLines: Map<string, { basePadding: number; width: number }>;
+            measuredLines: Map<number, { basePadding: number; fallbackKey: string; width: number }>;
         };
-        plugin.measuredLines.set('999:  - ', { basePadding: 6, width: 40 });
+        plugin.measuredLines.set(5, { basePadding: 6, fallbackKey: '  - ', width: 40 });
 
         view.dispatch({ changes: { from: view.state.doc.line(1).to, insert: '!' } });
 
-        expect([...plugin.measuredLines.keys()]).toEqual(['0:  - ']);
+        expect([...plugin.measuredLines.keys()]).toEqual([0]);
 
         view.destroy();
     });

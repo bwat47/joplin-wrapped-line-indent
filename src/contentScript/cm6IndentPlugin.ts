@@ -1,8 +1,10 @@
 import { foldedRanges, syntaxTree, syntaxTreeAvailable } from '@codemirror/language';
 import {
     countColumn,
+    MapMode,
     RangeSetBuilder,
     StateEffect,
+    type ChangeDesc,
     type EditorState,
     type Line,
     type Transaction,
@@ -30,8 +32,13 @@ const measurementsChanged = StateEffect.define<void>();
 
 interface MeasurementTarget {
     fallbackKey: string;
-    from: number;
     to: number;
+}
+
+interface LineMeasurement {
+    basePadding: number;
+    fallbackKey: string;
+    width: number;
 }
 
 class TabWidget extends WidgetType {
@@ -280,10 +287,26 @@ function getFallbackPrefixKey(prefixText: string): string {
     return prefixText.replace(TASK_LIST_CHECKBOX_PATTERN, '[ ]');
 }
 
-// Uses the normalized prefix: a toggled checkbox would otherwise miss the line's own measurement
-// and show another line's fallback width, which differs while Joplin reveals this line's markup.
-function getLineMeasurementKey(line: Line, fallbackKey: string): string {
-    return `${line.from}:${fallbackKey}`;
+/**
+ * Moves line measurements keyed by line start through a document change.
+ *
+ * A line start follows the text after it: Enter at a line start moves its measurement to the
+ * new position of its content. Starts whose first character is deleted are dropped, so a
+ * deleted line's measurement can't land on the line that takes its place.
+ */
+function mapLineMeasurements(
+    measurements: Map<number, LineMeasurement>,
+    changes: ChangeDesc
+): Map<number, LineMeasurement> {
+    const mapped = new Map<number, LineMeasurement>();
+    for (const [from, measurement] of measurements) {
+        const mappedFrom = changes.mapPos(from, 1, MapMode.TrackAfter);
+        if (mappedFrom !== null) {
+            mapped.set(mappedFrom, measurement);
+        }
+    }
+
+    return mapped;
 }
 
 function getMeasurementSignature(view: EditorView): string {
@@ -343,14 +366,15 @@ class WrappedLineIndentPlugin implements PluginValue {
 
     private destroyed = false;
 
-    private readonly measuredLines = new Map<string, { basePadding: number; width: number }>();
+    // Exact measurements by line start, moved through document changes so edits keep them.
+    private measuredLines = new Map<number, LineMeasurement>();
 
     private readonly fallbackPrefixWidths = new Map<string, number>();
 
     // Base padding by line class list. Kept across document edits; cleared when styles may change.
     private readonly basePaddingsByClass = new Map<string, number>();
 
-    private readonly visibleTargets = new Map<string, MeasurementTarget>();
+    private readonly visibleTargets = new Map<number, MeasurementTarget>();
 
     // One request object, so CodeMirror runs at most one measurement per measure cycle.
     private readonly measureRequest = {
@@ -394,6 +418,8 @@ class WrappedLineIndentPlugin implements PluginValue {
 
         if (update.transactions.some(isFullDocumentReplace)) {
             this.clearMeasurementCaches();
+        } else if (update.docChanged) {
+            this.measuredLines = mapLineMeasurements(this.measuredLines, update.changes);
         }
 
         // Any other update can change how prefixes render without touching the document:
@@ -454,7 +480,7 @@ class WrappedLineIndentPlugin implements PluginValue {
     private buildDecorations(): DecorationSet {
         const builder = new RangeSetBuilder<Decoration>();
         const state = this.view.state;
-        const visibleLineKeys = new Set<string>();
+        const visibleLineStarts = new Set<number>();
 
         this.visibleTargets.clear();
 
@@ -466,9 +492,8 @@ class WrappedLineIndentPlugin implements PluginValue {
 
             while (position <= range.to) {
                 const line = state.doc.lineAt(position);
-                const lineKey = this.addDecorationsForLine(builder, line);
-                if (lineKey) {
-                    visibleLineKeys.add(lineKey);
+                if (this.addDecorationsForLine(builder, line)) {
+                    visibleLineStarts.add(line.from);
                 }
 
                 lastLineTo = line.to;
@@ -480,14 +505,15 @@ class WrappedLineIndentPlugin implements PluginValue {
             }
         }
 
-        this.pruneMeasurementCaches(visibleLineKeys);
+        this.pruneMeasurementCaches(visibleLineStarts);
         return builder.finish();
     }
 
-    private addDecorationsForLine(builder: RangeSetBuilder<Decoration>, line: Line): string | null {
+    /** Returns whether the line has a prefix to measure. */
+    private addDecorationsForLine(builder: RangeSetBuilder<Decoration>, line: Line): boolean {
         const prefix = findIndentPrefix(this.view.state, line);
         if (!prefix) {
-            return null;
+            return false;
         }
 
         const prefixTo = line.from + prefix.length;
@@ -495,17 +521,12 @@ class WrappedLineIndentPlugin implements PluginValue {
             intersectsFoldedRange(this.view.state, line.from, prefixTo) ||
             isInIndentExcludedSyntax(this.view.state, line.from, prefixTo)
         ) {
-            return null;
+            return false;
         }
 
         const fallbackKey = getFallbackPrefixKey(prefix);
-        const lineKey = getLineMeasurementKey(line, fallbackKey);
-        const measured = this.measuredLines.get(lineKey);
-        this.visibleTargets.set(lineKey, {
-            fallbackKey,
-            from: line.from,
-            to: prefixTo,
-        });
+        const measured = this.getMeasuredLine(line.from, fallbackKey);
+        this.visibleTargets.set(line.from, { fallbackKey, to: prefixTo });
 
         // Prefer exact line measurements, then a recent equivalent-prefix width, then an estimate.
         const fallbackWidth = this.fallbackPrefixWidths.get(fallbackKey);
@@ -520,20 +541,30 @@ class WrappedLineIndentPlugin implements PluginValue {
         }
 
         addTabReplacementDecorations(builder, line, prefix, this.view);
-        return lineKey;
+        return true;
     }
 
-    private pruneMeasurementCaches(visibleLineKeys: Set<string>): void {
-        for (const lineKey of this.measuredLines.keys()) {
-            if (!visibleLineKeys.has(lineKey)) {
-                this.measuredLines.delete(lineKey);
+    /**
+     * Matches on the normalized prefix: a toggled checkbox would otherwise miss the line's own
+     * measurement and show another line's fallback width, which differs while Joplin reveals
+     * this line's markup. Any other prefix change misses, so the line is measured again.
+     */
+    private getMeasuredLine(from: number, fallbackKey: string): LineMeasurement | undefined {
+        const measured = this.measuredLines.get(from);
+        return measured?.fallbackKey === fallbackKey ? measured : undefined;
+    }
+
+    private pruneMeasurementCaches(visibleLineStarts: Set<number>): void {
+        for (const from of this.measuredLines.keys()) {
+            if (!visibleLineStarts.has(from)) {
+                this.measuredLines.delete(from);
             }
         }
     }
 
     private hasUnmeasuredVisibleTarget(): boolean {
-        for (const lineKey of this.visibleTargets.keys()) {
-            if (!this.measuredLines.has(lineKey)) {
+        for (const [from, target] of this.visibleTargets) {
+            if (!this.getMeasuredLine(from, target.fallbackKey)) {
                 return true;
             }
         }
@@ -555,12 +586,12 @@ class WrappedLineIndentPlugin implements PluginValue {
         this.linePaddingStale = false;
         let changed = false;
 
-        for (const { basePadding, fallbackKey, lineKey, width } of result.lines) {
-            const previous = this.measuredLines.get(lineKey);
+        for (const { basePadding, fallbackKey, from, width } of result.lines) {
+            const previous = this.getMeasuredLine(from, fallbackKey);
             const nextWidth = resolveMeasuredValue(previous?.width, width);
             const nextBasePadding = resolveMeasuredValue(previous?.basePadding, basePadding);
             if (!previous || nextWidth !== previous.width || nextBasePadding !== previous.basePadding) {
-                this.measuredLines.set(lineKey, { basePadding: nextBasePadding, width: nextWidth });
+                this.measuredLines.set(from, { basePadding: nextBasePadding, fallbackKey, width: nextWidth });
                 changed = true;
             }
 
@@ -607,16 +638,16 @@ class WrappedLineIndentPlugin implements PluginValue {
     private measurePrefixes(view: EditorView) {
         const remeasureAll = this.remeasureVisibleLines;
         this.remeasureVisibleLines = false;
-        const measuredWidths: { fallbackKey: string; from: number; lineKey: string; width: number }[] = [];
+        const measuredWidths: { fallbackKey: string; from: number; width: number }[] = [];
         let needsRetry = false;
 
         // Read all prefix coordinates before resolving base paddings, so cache-miss style toggles
         // in `readBasePaddingLeft` never invalidate layout before later `coordsAtPos` calls.
-        for (const [lineKey, target] of this.visibleTargets) {
-            if (!remeasureAll && this.measuredLines.has(lineKey)) {
+        for (const [from, target] of this.visibleTargets) {
+            if (!remeasureAll && this.getMeasuredLine(from, target.fallbackKey)) {
                 continue;
             }
-            const startCoords = view.coordsAtPos(target.from, 1);
+            const startCoords = view.coordsAtPos(from, 1);
             const endCoords = view.coordsAtPos(target.to, -1);
 
             if (!startCoords || !endCoords) {
@@ -630,14 +661,14 @@ class WrappedLineIndentPlugin implements PluginValue {
                 continue;
             }
 
-            measuredWidths.push({ fallbackKey: target.fallbackKey, from: target.from, lineKey, width });
+            measuredWidths.push({ fallbackKey: target.fallbackKey, from, width });
         }
 
         const linePaddingLeft = getLinePaddingLeft(view, this.basePaddingsByClass, this.defaultLinePadding ?? 0);
-        const lines = measuredWidths.map(({ fallbackKey, from, lineKey, width }) => ({
+        const lines = measuredWidths.map(({ fallbackKey, from, width }) => ({
             basePadding: resolveLineBasePadding(view, from, this.basePaddingsByClass, linePaddingLeft),
             fallbackKey,
-            lineKey,
+            from,
             width,
         }));
 

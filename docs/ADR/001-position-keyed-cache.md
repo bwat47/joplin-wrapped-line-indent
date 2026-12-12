@@ -14,7 +14,7 @@ Soft-wrapped lines need a hanging indent aligned past any list marker, blockquot
 
 ## Decision
 
-A **position-keyed primary cache** (`${line.from}:${prefix.text}`) combined with a **prefix-keyed fallback cache** (keyed by normalized prefix text, with task-list checkboxes canonicalized to `[ ]`).
+A **position-keyed primary cache** (keyed by `line.from`, each entry tagged with its normalized prefix text) combined with a **prefix-keyed fallback cache** (keyed by normalized prefix text, with task-list checkboxes canonicalized to `[ ]`). See the 2026-12-12 amendment for how primary keys follow edits.
 
 ---
 
@@ -93,3 +93,16 @@ When `coordsAtPos` returns null (layout not yet stable), `needsRetry` is set and
 
 - Lines scrolling off-screen lose their primary cache entry and require a re-measurement round-trip on return (covered by the fallback, but a cost prefix-only caching doesn't incur).
 - The fallback cascade (`measuredWidth ?? fallbackWidth ?? estimatedWidth`) in `addDecorationsForLine` must be understood by maintainers. Incorrect changes to cache key normalization (e.g. the checkbox pattern) can silently reintroduce flicker.
+
+---
+
+## Amendment (2026-12-12): primary keys follow edits
+
+Primary cache keys are now mapped through each document change (`mapLineMeasurements`), so lines shifted by an edit keep their exact measurement instead of missing on every keystroke. A line start follows the text after it, and starts whose first character is deleted are dropped. A lookup also requires the stored prefix to match, so a line whose prefix was edited is measured again.
+
+This narrows the fallback cache's role described under "Why the fallback cache is load-bearing". Since measured widths are applied in a microtask before paint (v1.2.1), a fallback miss no longer shows as a visible snap. The fallback now matters for:
+
+- Lines scrolling into the viewport, whose primary entries were pruned. A missing or wrong width there changes line heights above CodeMirror's scroll anchor, after its measure loop has already corrected the scroll position.
+- New lines and changed prefixes, such as a split list item or an indent change.
+
+Before this change, every keystroke left the visible lines below the edit without a primary entry, so each remeasure reported a change and dispatched a `measurementsChanged` refresh. Mapped keys let that remeasure confirm the existing values without a refresh.

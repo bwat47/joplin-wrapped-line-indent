@@ -19,7 +19,7 @@ To ensure accurate values for the indentation padding, the plugin measures the e
 
 - **Visible range scan**: `buildDecorations` scans `view.visibleRanges`, finds each visible line's prefix with `findIndentPrefix`, and decorates lines with prefixes.
 - **Prefix detection**: `findIndentPrefix` walks the leading run of whitespace and `QuoteMark`, `ListMark`, and `TaskMarker` syntax nodes, returning the raw prefix text used for measurement. Lines the parser has not reached yet (`syntaxTreeAvailable` is false) get no prefix; the syntax tree change rebuild decorates them once CodeMirror's background parse catches up. Without a Markdown language, no lines are decorated.
-- **Line measurement keys**: `getLineMeasurementKey` keys exact measurements by visible line position and prefix text.
+- **Line measurement keys**: Exact measurements are keyed by line start and store the normalized prefix they were measured for. Document changes move the keys with `mapLineMeasurements`, so lines shifted by an edit keep their measurement; a lookup whose prefix no longer matches is a miss.
 - **Syntax exclusions**: Lines inside `CodeBlock`, `FencedCode`, `CodeInfo`, or `HorizontalRule` syntax nodes are skipped.
 - **Visible remeasurement**: `buildDecorations` runs only when the document, viewport, syntax tree, folded ranges, metrics, or measured widths change, recording all visible prefixed lines in `visibleTargets`. Every other editor update keeps the existing `DecorationSet` and still queues a remeasurement of `visibleTargets`; the plugin's own `measurementsChanged` refresh queues only lines that have no measurement yet.
 - **Tab replacement**: Tabs in measured prefixes are replaced with `TabWidget` instances that provide stable, measurable tab widths.
@@ -44,11 +44,11 @@ Tabs and spaces are measured as rendered layout:
 
 ### 5. Caching and Fallbacks
 
-- **`measuredLines`**: Exact per-visible-line prefix widths and base paddings keyed by line start and normalized prefix text.
+- **`measuredLines`**: Exact per-visible-line prefix widths and base paddings keyed by line start, each tagged with its normalized prefix text.
 - **`fallbackPrefixWidths`**: Display fallback widths keyed by normalized prefix text. Task checkbox states (`[ ]`, `[x]`, `[X]`) share a fallback key.
 - **Fallback order**: Decorations use the exact line width first, then the fallback width, then `estimatePrefixWidth`. Estimates wait until the shared line padding has been measured.
 - **Measurement queueing**: Every update other than the plugin's own refresh queues `coordsAtPos` measurement for all visible prefixed lines; the own refresh queues only lines without an exact measurement.
-- **Invalidation**: `measuredLines` is preserved across rebuilds for still-visible lines whose line-start/prefix key still matches, then pruned for non-visible lines. `fallbackPrefixWidths` is kept across document, selection, focus, viewport, and geometry changes, and cleared when the measurement signature changes.
+- **Invalidation**: `measuredLines` is mapped through document changes (dropping lines whose first character was deleted), preserved across rebuilds for still-visible lines whose prefix still matches, then pruned for non-visible lines. `fallbackPrefixWidths` is kept across document, selection, focus, viewport, and geometry changes, and cleared when the measurement signature changes.
 - **`measurementSignature`**: Tracks `defaultCharacterWidth`, `defaultLineHeight`, `scaleX`, `scaleY`, and `tabSize` for font, zoom, scale, and tab metric changes.
 
 ### 6. Reactivity
