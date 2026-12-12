@@ -180,23 +180,24 @@ function addTabReplacementDecorations(
     return tabColumns;
 }
 
-let spaceMeasureContext: CanvasRenderingContext2D | null = null;
-
 /**
  * Measures the width of a space in an element's font, which browsers multiply by `tab-size` to
  * place native tab stops. Includes letter and word spacing, which browsers add to that width.
  * Returns null when the font can't be measured.
  */
-function measureSpaceWidth(element: HTMLElement): number | null {
-    spaceMeasureContext ??= document.createElement('canvas').getContext('2d');
-    const style = getComputedStyle(element);
-    if (!spaceMeasureContext || !style.font) {
+function measureSpaceWidth(element: HTMLElement, context: CanvasRenderingContext2D | null): number | null {
+    if (!context) {
         return null;
     }
 
-    spaceMeasureContext.font = style.font;
+    const style = getComputedStyle(element);
+    if (!style.font) {
+        return null;
+    }
+
+    context.font = style.font;
     const spacing = (Number.parseFloat(style.letterSpacing) || 0) + (Number.parseFloat(style.wordSpacing) || 0);
-    const width = spaceMeasureContext.measureText(' ').width + spacing;
+    const width = context.measureText(' ').width + spacing;
     return width > 0 ? width : null;
 }
 
@@ -385,7 +386,8 @@ export function isFullDocumentReplace(transaction: Transaction): boolean {
 function measurePrefix(
     view: EditorView,
     from: number,
-    target: MeasurementTarget
+    target: MeasurementTarget,
+    getSpaceMeasureContext: () => CanvasRenderingContext2D | null
 ): Pick<PrefixMeasurement, 'tabSpaceWidth' | 'width'> | null {
     const startCoords = view.coordsAtPos(from, 1);
     const endCoords = view.coordsAtPos(target.to, -1);
@@ -404,7 +406,8 @@ function measurePrefix(
 
     // The widget inherits the font a native tab at the same position would use.
     const tabElement = getLineElementAt(view, from)?.querySelector<HTMLElement>(`.${TAB_WIDGET_CLASS}`);
-    const tabSpaceWidth = (tabElement && measureSpaceWidth(tabElement)) ?? target.tabSpaceWidth;
+    const tabSpaceWidth =
+        (tabElement && measureSpaceWidth(tabElement, getSpaceMeasureContext())) ?? target.tabSpaceWidth;
     const width = renderedWidth + target.tabColumns * (tabSpaceWidth - target.tabSpaceWidth);
     return { tabSpaceWidth, width };
 }
@@ -413,6 +416,8 @@ class WrappedLineIndentPlugin implements PluginValue {
     public decorations: DecorationSet = Decoration.none;
 
     private destroyed = false;
+
+    private spaceMeasureContext: CanvasRenderingContext2D | null = null;
 
     // Exact measurements by line start, moved through document changes so edits keep them.
     private measuredLines = new Map<number, LineMeasurement>();
@@ -502,7 +507,13 @@ class WrappedLineIndentPlugin implements PluginValue {
 
     public destroy(): void {
         this.destroyed = true;
+        this.spaceMeasureContext = null;
         this.clearMeasurementCaches();
+    }
+
+    private getSpaceMeasureContext(): CanvasRenderingContext2D | null {
+        this.spaceMeasureContext ??= document.createElement('canvas').getContext('2d');
+        return this.spaceMeasureContext;
     }
 
     private clearMeasurementCaches(): void {
@@ -696,7 +707,7 @@ class WrappedLineIndentPlugin implements PluginValue {
                 continue;
             }
 
-            const prefix = measurePrefix(view, from, target);
+            const prefix = measurePrefix(view, from, target, () => this.getSpaceMeasureContext());
             if (prefix) {
                 measuredPrefixes.push({ fallbackKey: target.fallbackKey, from, ...prefix });
             } else {
