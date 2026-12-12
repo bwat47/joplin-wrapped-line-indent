@@ -95,7 +95,7 @@ function contentRows(view: EditorView, lineNumber: number): DOMRect[] {
     const line = view.state.doc.line(lineNumber);
     const prefix = findIndentPrefix(view.state, line);
     const rows: DOMRect[] = [];
-    for (let offset = prefix?.text.length ?? 0; offset < line.length; offset++) {
+    for (let offset = prefix?.length ?? 0; offset < line.length; offset++) {
         if (/\s/.test(line.text.charAt(offset))) {
             continue;
         }
@@ -151,7 +151,7 @@ async function expectAligned(
         .toBe(true);
 
     const line = view.state.doc.line(lineNumber);
-    const prefixLength = findIndentPrefix(view.state, line)?.text.length ?? 0;
+    const prefixLength = findIndentPrefix(view.state, line)?.length ?? 0;
     const contentNode = view.domAtPos(line.from + prefixLength + 1).node;
     const lineElement = contentNode.parentElement?.closest('.cm-line');
     expect(lineElement).not.toBeNull();

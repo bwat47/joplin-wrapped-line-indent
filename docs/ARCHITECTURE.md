@@ -18,8 +18,7 @@ To ensure accurate values for the indentation padding, the plugin measures the e
 ### 2. Prefix Detection and Decoration Lifecycle
 
 - **Visible range scan**: `buildDecorations` scans `view.visibleRanges`, finds each visible line's prefix with `findIndentPrefix`, and decorates lines with prefixes.
-- **Prefix detection**: `findIndentPrefix` walks the leading run of whitespace and `QuoteMark`, `ListMark`, and `TaskMarker` syntax nodes. Lines the parser has not reached yet (`syntaxTreeAvailable` is false) get no prefix; the syntax tree change rebuild decorates them once CodeMirror's background parse catches up. Without a Markdown language, no lines are decorated.
-- **Prefix metadata**: `ParsedIndentPrefix` records the raw prefix text used for measurement.
+- **Prefix detection**: `findIndentPrefix` walks the leading run of whitespace and `QuoteMark`, `ListMark`, and `TaskMarker` syntax nodes, returning the raw prefix text used for measurement. Lines the parser has not reached yet (`syntaxTreeAvailable` is false) get no prefix; the syntax tree change rebuild decorates them once CodeMirror's background parse catches up. Without a Markdown language, no lines are decorated.
 - **Line measurement keys**: `getLineMeasurementKey` keys exact measurements by visible line position and prefix text.
 - **Syntax exclusions**: Lines inside `CodeBlock`, `FencedCode`, `CodeInfo`, or `HorizontalRule` syntax nodes are skipped.
 - **Visible remeasurement**: `buildDecorations` runs only when the document, viewport, syntax tree, folded ranges, metrics, or measured widths change, recording all visible prefixed lines in `visibleTargets`. Every other editor update keeps the existing `DecorationSet` and still queues a remeasurement of `visibleTargets`; the plugin's own `measurementsChanged` refresh queues only lines that have no measurement yet.
@@ -39,7 +38,7 @@ Measurements run through CodeMirror's `view.requestMeasure` read/write phases:
 
 Tabs and spaces are measured as rendered layout:
 
-- **Spaces**: Exact prefix widths are measured directly through character coordinates. The first available leading space is also measured and cached as `spaceCharacterWidth` so `estimatePrefixWidth` can avoid relying on `defaultCharacterWidth` for newly introduced space indentation.
+- **Spaces**: Exact prefix widths are measured directly through character coordinates.
 - **Tabs**: Replaced by `TabWidget` with a width from `getTabReplacementWidth`, based on `view.state.tabSize` and `view.defaultCharacterWidth / view.scaleX`.
 - **Rendered tab width**: The tab widget uses the same width formula as `estimatePrefixWidth`, so `coordsAtPos` observes the expected rendered layout.
 
@@ -47,15 +46,14 @@ Tabs and spaces are measured as rendered layout:
 
 - **`measuredLines`**: Exact per-visible-line prefix widths and base paddings keyed by line start and normalized prefix text.
 - **`fallbackPrefixWidths`**: Display fallback widths keyed by normalized prefix text. Task checkbox states (`[ ]`, `[x]`, `[X]`) share a fallback key.
-- **`spaceCharacterWidth`**: A cached measurement of one rendered leading space, used only by `estimatePrefixWidth` when exact and fallback prefix widths are unavailable.
 - **Fallback order**: Decorations use the exact line width first, then the fallback width, then `estimatePrefixWidth`. Estimates wait until the shared line padding has been measured.
 - **Measurement queueing**: Every update other than the plugin's own refresh queues `coordsAtPos` measurement for all visible prefixed lines; the own refresh queues only lines without an exact measurement.
-- **Invalidation**: `measuredLines` is preserved across rebuilds for still-visible lines whose line-start/prefix key still matches, then pruned for non-visible lines. `fallbackPrefixWidths` is kept across document, selection, focus, viewport, and geometry changes, and cleared when the measurement signature changes. `spaceCharacterWidth` is also cleared when the measurement signature changes.
+- **Invalidation**: `measuredLines` is preserved across rebuilds for still-visible lines whose line-start/prefix key still matches, then pruned for non-visible lines. `fallbackPrefixWidths` is kept across document, selection, focus, viewport, and geometry changes, and cleared when the measurement signature changes.
 - **`measurementSignature`**: Tracks `defaultCharacterWidth`, `defaultLineHeight`, `scaleX`, `scaleY`, and `tabSize` for font, zoom, scale, and tab metric changes.
 
 ### 6. Reactivity
 
-Prefix rendering can change without the document changing: Joplin reveals markup at the cursor and, since 3.7, toggles it on mouseup through a transaction carrying only a private state effect. The plugin therefore remeasures all visible prefixed lines on every update other than its own refresh, while gating `buildDecorations` so pure selection, focus, or foreign-effect updates do not rebuild the `DecorationSet` unless a measured width, base padding, or space character width actually changes.
+Prefix rendering can change without the document changing: Joplin reveals markup at the cursor and, since 3.7, toggles it on mouseup through a transaction carrying only a private state effect. The plugin therefore remeasures all visible prefixed lines on every update other than its own refresh, while gating `buildDecorations` so pure selection, focus, or foreign-effect updates do not rebuild the `DecorationSet` unless a measured width or base padding actually changes.
 
 The plugin's own `measurementsChanged` refresh is the exception. It only applies widths that were just measured, so it queues measurement only for lines that still have none (and for all lines if the measurement signature changed in the same update). Remeasuring everything after it could loop.
 

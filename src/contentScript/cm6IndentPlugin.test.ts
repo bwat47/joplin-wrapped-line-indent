@@ -10,9 +10,7 @@ import {
     findIndentPrefix,
     getLineDecorationStyle,
     getTabReplacementWidth,
-    isBlockCodeNode,
     isFullDocumentReplace,
-    isHorizontalRuleNode,
     wrappedLineIndentExtension,
 } from './cm6IndentPlugin';
 
@@ -45,10 +43,7 @@ const createTransaction = (doc: string, changes?: ChangeSpec) => {
 
 const prefixTexts = (doc: string): (string | null)[] => {
     const state = EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage })] });
-    return Array.from(
-        { length: state.doc.lines },
-        (_, index) => findIndentPrefix(state, state.doc.line(index + 1))?.text ?? null
-    );
+    return Array.from({ length: state.doc.lines }, (_, index) => findIndentPrefix(state, state.doc.line(index + 1)));
 };
 
 describe('wrappedLineIndentExtension', () => {
@@ -584,41 +579,6 @@ describe('wrappedLineIndentExtension', () => {
         view.destroy();
     });
 
-    it('uses cached measured space width for a newly deeper space indent', () => {
-        // Stays below four spaces so the line remains a paragraph, not an indented code block.
-        const view = createView(' first item');
-
-        Object.defineProperty(view, 'defaultCharacterWidth', {
-            configurable: true,
-            value: 8,
-        });
-
-        coordsAtPosSpy.mockImplementation((position) => {
-            const line = view.state.doc.lineAt(position);
-            const offset = position - line.from;
-            const leadingSpaces = /^ */.exec(line.text)?.[0].length ?? 0;
-            const left = Math.min(offset, leadingSpaces) * 6 + Math.max(0, offset - leadingSpaces) * 8;
-
-            return { left, right: left, top: 0, bottom: 16 };
-        });
-
-        flushMeasureCycle(view);
-        flushMeasureCycle(view);
-        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.paddingLeft).toBe('16px');
-
-        view.dispatch({
-            changes: { from: view.state.doc.line(1).from, insert: '  ' },
-        });
-
-        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.paddingLeft).toBe('28px');
-
-        flushMeasureCycle(view);
-        flushMeasureCycle(view);
-        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.paddingLeft).toBe('28px');
-
-        view.destroy();
-    });
-
     it('uses a fallback estimate when one visible line is temporarily unavailable', () => {
         const view = createView('  - first item\n  - second item');
         const secondLine = view.state.doc.line(2);
@@ -883,7 +843,7 @@ describe('wrappedLineIndentExtension', () => {
         view.destroy();
     });
 
-    it('divides measured prefix and space widths by view.scaleX', () => {
+    it('divides measured prefix widths by view.scaleX', () => {
         const scaleXSpy = vi.spyOn(EditorView.prototype, 'scaleX', 'get').mockReturnValue(2);
         const view = createView('  - item');
         coordsAtPosSpy.mockImplementation((position) => {
@@ -896,11 +856,6 @@ describe('wrappedLineIndentExtension', () => {
         const lineElement = view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent');
         expect(lineElement?.style.paddingLeft).toBe('42px');
         expect(lineElement?.style.textIndent).toBe('-32px');
-
-        const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
-            spaceCharacterWidth: number | null;
-        };
-        expect(plugin.spaceCharacterWidth).toBe(8);
 
         scaleXSpy.mockRestore();
         view.destroy();
@@ -1292,30 +1247,5 @@ describe('getTabReplacementWidth', () => {
 describe('getLineDecorationStyle', () => {
     it('preserves the editor line padding when adding wrapped indent padding', () => {
         expect(getLineDecorationStyle(24, 10)).toBe('padding-left: 34px; text-indent: -24px;');
-    });
-});
-
-describe('isBlockCodeNode', () => {
-    it('does not treat inline code syntax nodes as block code', () => {
-        expect(isBlockCodeNode('InlineCode')).toBe(false);
-        expect(isBlockCodeNode('CodeText')).toBe(false);
-        expect(isBlockCodeNode('CodeMark')).toBe(false);
-    });
-
-    it('recognizes block code syntax nodes', () => {
-        expect(isBlockCodeNode('CodeBlock')).toBe(true);
-        expect(isBlockCodeNode('FencedCode')).toBe(true);
-        expect(isBlockCodeNode('CodeInfo')).toBe(true);
-    });
-});
-
-describe('isHorizontalRuleNode', () => {
-    it('recognizes horizontal rule syntax nodes', () => {
-        expect(isHorizontalRuleNode('HorizontalRule')).toBe(true);
-    });
-
-    it('does not treat list syntax nodes as horizontal rules', () => {
-        expect(isHorizontalRuleNode('BulletList')).toBe(false);
-        expect(isHorizontalRuleNode('ListMark')).toBe(false);
     });
 });

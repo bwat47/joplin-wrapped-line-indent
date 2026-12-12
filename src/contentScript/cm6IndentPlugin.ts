@@ -23,6 +23,7 @@ import type { CodeMirrorControl, MarkdownEditorContentScriptModule } from 'api/t
 const WRAPPED_LINE_CLASS = 'cm-wrapped-line-indent';
 const TASK_LIST_CHECKBOX_PATTERN = /\[[ xX]\]/;
 const INDENT_PREFIX_MARK_NODES = new Set(['QuoteMark', 'ListMark', 'TaskMarker']);
+const INDENT_EXCLUDED_NODES = new Set(['CodeBlock', 'FencedCode', 'CodeInfo', 'HorizontalRule']);
 const MEASUREMENT_EPSILON = 0.25;
 
 const measurementsChanged = StateEffect.define<void>();
@@ -30,33 +31,7 @@ const measurementsChanged = StateEffect.define<void>();
 interface MeasurementTarget {
     fallbackKey: string;
     from: number;
-    leadingSpaces: number;
     to: number;
-}
-
-interface MeasuredPrefixWidth {
-    fallbackKey: string;
-    from: number;
-    lineKey: string;
-    width: number;
-}
-
-interface MeasuredLine {
-    basePadding: number;
-    fallbackKey: string;
-    lineKey: string;
-    width: number;
-}
-
-interface MeasureReadResult {
-    linePaddingLeft: number;
-    lines: MeasuredLine[];
-    needsRetry: boolean;
-    spaceCharacterWidth: number | null;
-}
-
-export interface ParsedIndentPrefix {
-    text: string;
 }
 
 class TabWidget extends WidgetType {
@@ -95,7 +70,7 @@ export function getTabReplacementWidth(textBeforeTab: string, tabSize: number, c
  * - `  - item`, `  * [x] task`, `  12. item` → `  - `, `  * [x] `, `  12. `
  * - `> > nested quote`, `> - item` → `> > `, `> - `
  */
-export function findIndentPrefix(state: EditorState, line: Line): ParsedIndentPrefix | null {
+export function findIndentPrefix(state: EditorState, line: Line): string | null {
     if (!syntaxTreeAvailable(state, line.to)) {
         return null;
     }
@@ -118,7 +93,7 @@ export function findIndentPrefix(state: EditorState, line: Line): ParsedIndentPr
         offset = node.to - line.from;
     }
 
-    return offset > 0 ? { text: line.text.slice(0, offset) } : null;
+    return offset > 0 ? line.text.slice(0, offset) : null;
 }
 
 function intersectsFoldedRange(state: EditorState, from: number, to: number): boolean {
@@ -135,18 +110,6 @@ function intersectsFoldedRange(state: EditorState, from: number, to: number): bo
     return intersects;
 }
 
-export function isBlockCodeNode(nodeName: string): boolean {
-    return /^(?:CodeBlock|FencedCode|CodeInfo)$/i.test(nodeName);
-}
-
-export function isHorizontalRuleNode(nodeName: string): boolean {
-    return /^HorizontalRule$/i.test(nodeName);
-}
-
-function isIndentExcludedNode(nodeName: string): boolean {
-    return isBlockCodeNode(nodeName) || isHorizontalRuleNode(nodeName);
-}
-
 // Callers must check that the tree covers `to`; findIndentPrefix does this for its line.
 function isInIndentExcludedSyntax(state: EditorState, from: number, to: number): boolean {
     const tree = syntaxTree(state);
@@ -154,7 +117,7 @@ function isInIndentExcludedSyntax(state: EditorState, from: number, to: number):
     for (const position of from === to ? [from] : [from, to]) {
         let node: SyntaxNode | null = tree.resolveInner(position, 1);
         while (node) {
-            if (isIndentExcludedNode(node.name)) {
+            if (INDENT_EXCLUDED_NODES.has(node.name)) {
                 return true;
             }
 
@@ -181,39 +144,18 @@ function addTabReplacementDecorations(
     }
 }
 
-function estimatePrefixWidth(prefix: string, view: EditorView, spaceCharacterWidth: number | null = null): number {
+function estimatePrefixWidth(prefix: string, view: EditorView): number {
     const characterWidth = view.defaultCharacterWidth / view.scaleX;
     let width = 0;
 
     for (let index = 0; index < prefix.length; index++) {
-        const character = prefix[index];
-        let widthIncrement = characterWidth;
-
-        if (character === '\t') {
-            widthIncrement = getTabReplacementWidth(prefix.slice(0, index), view.state.tabSize, characterWidth);
-        } else if (character === ' ') {
-            widthIncrement = spaceCharacterWidth ?? characterWidth;
-        }
-
-        width += widthIncrement;
+        width +=
+            prefix[index] === '\t'
+                ? getTabReplacementWidth(prefix.slice(0, index), view.state.tabSize, characterWidth)
+                : characterWidth;
     }
 
     return width;
-}
-
-function measureSpaceCharacterWidth(view: EditorView, target: MeasurementTarget): number | null {
-    if (target.leadingSpaces === 0) {
-        return null;
-    }
-
-    const startCoords = view.coordsAtPos(target.from, 1);
-    const endCoords = view.coordsAtPos(target.from + 1, -1);
-    if (!startCoords || !endCoords) {
-        return null;
-    }
-
-    const width = (endCoords.left - startCoords.left) / view.scaleX;
-    return width > 0 ? width : null;
 }
 
 export function getLineDecorationStyle(width: number, linePaddingLeft: number): string {
@@ -412,8 +354,8 @@ class WrappedLineIndentPlugin implements PluginValue {
 
     // One request object, so CodeMirror runs at most one measurement per measure cycle.
     private readonly measureRequest = {
-        read: (view: EditorView): MeasureReadResult | null => (this.destroyed ? null : this.measurePrefixes(view)),
-        write: (result: MeasureReadResult | null): void => {
+        read: (view: EditorView) => (this.destroyed ? null : this.measurePrefixes(view)),
+        write: (result: ReturnType<WrappedLineIndentPlugin['measurePrefixes']> | null): void => {
             if (result && !this.destroyed) {
                 this.applyMeasurements(result);
             }
@@ -435,8 +377,6 @@ class WrappedLineIndentPlugin implements PluginValue {
 
     private linePaddingStale = true;
 
-    private spaceCharacterWidth: number | null = null;
-
     public constructor(private readonly view: EditorView) {
         this.measurementSignature = getMeasurementSignature(view);
         this.decorations = this.buildDecorations();
@@ -450,7 +390,6 @@ class WrappedLineIndentPlugin implements PluginValue {
             this.measurementSignature = nextMeasurementSignature;
             this.fallbackPrefixWidths.clear();
             this.linePaddingStale = true;
-            this.spaceCharacterWidth = null;
         }
 
         if (update.transactions.some(isFullDocumentReplace)) {
@@ -497,11 +436,7 @@ class WrappedLineIndentPlugin implements PluginValue {
 
     public destroy(): void {
         this.destroyed = true;
-
-        this.visibleTargets.clear();
-        this.measuredLines.clear();
-        this.fallbackPrefixWidths.clear();
-        this.basePaddingsByClass.clear();
+        this.clearMeasurementCaches();
     }
 
     private clearMeasurementCaches(): void {
@@ -555,7 +490,7 @@ class WrappedLineIndentPlugin implements PluginValue {
             return null;
         }
 
-        const prefixTo = line.from + prefix.text.length;
+        const prefixTo = line.from + prefix.length;
         if (
             intersectsFoldedRange(this.view.state, line.from, prefixTo) ||
             isInIndentExcludedSyntax(this.view.state, line.from, prefixTo)
@@ -563,13 +498,12 @@ class WrappedLineIndentPlugin implements PluginValue {
             return null;
         }
 
-        const fallbackKey = getFallbackPrefixKey(prefix.text);
+        const fallbackKey = getFallbackPrefixKey(prefix);
         const lineKey = getLineMeasurementKey(line, fallbackKey);
         const measured = this.measuredLines.get(lineKey);
         this.visibleTargets.set(lineKey, {
             fallbackKey,
             from: line.from,
-            leadingSpaces: /^ +/.exec(prefix.text)?.[0].length ?? 0,
             to: prefixTo,
         });
 
@@ -577,7 +511,7 @@ class WrappedLineIndentPlugin implements PluginValue {
         const fallbackWidth = this.fallbackPrefixWidths.get(fallbackKey);
         let decorationWidth = measured?.width ?? fallbackWidth;
         if (decorationWidth === undefined && this.defaultLinePadding !== null) {
-            decorationWidth = estimatePrefixWidth(prefix.text, this.view, this.spaceCharacterWidth);
+            decorationWidth = estimatePrefixWidth(prefix, this.view);
         }
 
         if (decorationWidth !== undefined && decorationWidth > 0) {
@@ -585,7 +519,7 @@ class WrappedLineIndentPlugin implements PluginValue {
             builder.add(line.from, line.from, createLineDecoration(decorationWidth, linePaddingLeft));
         }
 
-        addTabReplacementDecorations(builder, line, prefix.text, this.view);
+        addTabReplacementDecorations(builder, line, prefix, this.view);
         return lineKey;
     }
 
@@ -616,18 +550,10 @@ class WrappedLineIndentPlugin implements PluginValue {
         }
     }
 
-    private applyMeasurements(result: MeasureReadResult): void {
+    private applyMeasurements(result: ReturnType<WrappedLineIndentPlugin['measurePrefixes']>): void {
         this.defaultLinePadding = resolveMeasuredValue(this.defaultLinePadding ?? undefined, result.linePaddingLeft);
         this.linePaddingStale = false;
         let changed = false;
-
-        if (
-            result.spaceCharacterWidth !== null &&
-            hasSignificantChange(this.spaceCharacterWidth, result.spaceCharacterWidth)
-        ) {
-            this.spaceCharacterWidth = result.spaceCharacterWidth;
-            changed = true;
-        }
 
         for (const { basePadding, fallbackKey, lineKey, width } of result.lines) {
             const previous = this.measuredLines.get(lineKey);
@@ -678,12 +604,11 @@ class WrappedLineIndentPlugin implements PluginValue {
      * Measures the visible lines recorded by the latest `buildDecorations` call. CodeMirror runs
      * this in its read phase, after every plugin update, so the targets always match the current state.
      */
-    private measurePrefixes(view: EditorView): MeasureReadResult {
+    private measurePrefixes(view: EditorView) {
         const remeasureAll = this.remeasureVisibleLines;
         this.remeasureVisibleLines = false;
-        const measuredWidths: MeasuredPrefixWidth[] = [];
+        const measuredWidths: { fallbackKey: string; from: number; lineKey: string; width: number }[] = [];
         let needsRetry = false;
-        let measuredSpaceCharacterWidth = this.spaceCharacterWidth;
 
         // Read all prefix coordinates before resolving base paddings, so cache-miss style toggles
         // in `readBasePaddingLeft` never invalidate layout before later `coordsAtPos` calls.
@@ -706,14 +631,10 @@ class WrappedLineIndentPlugin implements PluginValue {
             }
 
             measuredWidths.push({ fallbackKey: target.fallbackKey, from: target.from, lineKey, width });
-
-            if (measuredSpaceCharacterWidth === null) {
-                measuredSpaceCharacterWidth = measureSpaceCharacterWidth(view, target);
-            }
         }
 
         const linePaddingLeft = getLinePaddingLeft(view, this.basePaddingsByClass, this.defaultLinePadding ?? 0);
-        const lines: MeasuredLine[] = measuredWidths.map(({ fallbackKey, from, lineKey, width }) => ({
+        const lines = measuredWidths.map(({ fallbackKey, from, lineKey, width }) => ({
             basePadding: resolveLineBasePadding(view, from, this.basePaddingsByClass, linePaddingLeft),
             fallbackKey,
             lineKey,
@@ -724,7 +645,6 @@ class WrappedLineIndentPlugin implements PluginValue {
             linePaddingLeft,
             lines,
             needsRetry,
-            spaceCharacterWidth: measuredSpaceCharacterWidth,
         };
     }
 }
