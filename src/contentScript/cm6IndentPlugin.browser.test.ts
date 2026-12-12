@@ -95,7 +95,7 @@ function contentRows(view: EditorView, lineNumber: number): DOMRect[] {
     const line = view.state.doc.line(lineNumber);
     const prefix = findIndentPrefix(view.state, line);
     const rows: DOMRect[] = [];
-    for (let offset = prefix?.text.length ?? 0; offset < line.length; offset++) {
+    for (let offset = prefix?.length ?? 0; offset < line.length; offset++) {
         if (/\s/.test(line.text.charAt(offset))) {
             continue;
         }
@@ -151,7 +151,7 @@ async function expectAligned(
         .toBe(true);
 
     const line = view.state.doc.line(lineNumber);
-    const prefixLength = findIndentPrefix(view.state, line)?.text.length ?? 0;
+    const prefixLength = findIndentPrefix(view.state, line)?.length ?? 0;
     const contentNode = view.domAtPos(line.from + prefixLength + 1).node;
     const lineElement = contentNode.parentElement?.closest('.cm-line');
     expect(lineElement).not.toBeNull();
@@ -161,7 +161,8 @@ async function expectAligned(
     const first = line.text.startsWith('\t')
         ? lineElement!.querySelector('.cm-tab')!.getBoundingClientRect()
         : (prefixRects.find((rect) => rect.width > 0) ?? firstContentRow(view, lineNumber));
-    const contentLeft = lineElement!.getBoundingClientRect().left + lineElement!.clientLeft + linePadding;
+    const contentLeft =
+        lineElement!.getBoundingClientRect().left + (lineElement!.clientLeft + linePadding) * view.scaleX;
     expect(Math.abs(first.left - contentLeft)).toBeLessThanOrEqual(1);
 }
 
@@ -206,6 +207,31 @@ describe('hanging indentation in Chromium', () => {
             view.dispatch({ effects: EditorView.scrollIntoView(view.state.doc.line(line).from) });
             await expectAligned(view, line);
         }
+    });
+
+    it.each(['\t', ' \t'])('renders %j prefix tabs as wide as native tabs in a proportional font', async (prefix) => {
+        const tabSize = 4;
+        const view = createView(`- parent\n${prefix}${CONTENT}`, {
+            font: '"Roboto"',
+            extensions: [EditorState.tabSize.of(tabSize)],
+        });
+        await expectAligned(view, 2);
+
+        const tab = view.contentDOM.querySelector<HTMLElement>('.cm-tab')!;
+        const prefixLeft = characterRect(view, view.state.doc.line(2).from).left;
+        const tabEnd = tab.getBoundingClientRect().right - prefixLeft;
+
+        // Where the browser's own tab stops put the text after the same prefix in the same font.
+        const probe = document.createElement('div');
+        probe.style.cssText = `position: absolute; white-space: pre; tab-size: ${tabSize}; font: ${getComputedStyle(tab).font}`;
+        const marker = document.createElement('span');
+        marker.textContent = 'x';
+        probe.append(prefix, marker);
+        document.body.append(probe);
+        const nativeTabEnd = marker.getBoundingClientRect().left - probe.getBoundingClientRect().left;
+        probe.remove();
+
+        expect(Math.abs(tabEnd - nativeTabEnd)).toBeLessThanOrEqual(0.5);
     });
 
     it('aligns proportional text and remeasures after a font change', async () => {
@@ -453,5 +479,50 @@ describe('hanging indentation with Joplin editor styling', () => {
         { prefix: '> ', linePadding: JOPLIN_BLOCK_QUOTE_PADDING },
     ])('aligns $prefix when a line-number gutter disables the 1px padding', async ({ prefix, linePadding }) => {
         await expectAligned(joplinView(prefix + CONTENT, '"Roboto"', [lineNumbers()]), 1, linePadding);
+    });
+
+    it('aligns wrapped content when the editor is CSS-scaled', async () => {
+        const view = createView('- ' + CONTENT, {
+            extensions: [EditorView.theme({ '&': { transform: 'scale(1.25)', transformOrigin: 'top left' } })],
+        });
+        await expect.poll(() => view.scaleX).toBeCloseTo(1.25, 2);
+        await expectAligned(view);
+    });
+
+    it('decorates a never-measured prefix before the next paint', async () => {
+        const view = createView('- ' + CONTENT);
+        await expectAligned(view);
+
+        view.dispatch({ changes: { from: view.state.doc.length, insert: '\n1. ' + CONTENT } });
+        const lineAt = (lineNumber: number) =>
+            view.domAtPos(view.state.doc.line(lineNumber).from).node.parentElement?.closest('.cm-line');
+        // No fallback exists for `1. `, so the new line starts undecorated.
+        expect(lineAt(2)?.classList.contains('cm-wrapped-line-indent')).toBe(false);
+
+        // CodeMirror scheduled its measure frame during the dispatch, so this callback runs after it
+        // and after the refresh microtask, but before the browser paints that frame.
+        const decoratedBeforePaint = await new Promise<boolean | undefined>((resolve) => {
+            requestAnimationFrame(() => resolve(lineAt(2)?.classList.contains('cm-wrapped-line-indent')));
+        });
+        expect(decoratedBeforePaint).toBe(true);
+        await expectAligned(view, 2);
+    });
+
+    it('aligns list and blockquote lines with different base padding in the same document', async () => {
+        const view = joplinView(`- ${CONTENT}\n> ${CONTENT}`, '"Roboto"', [lineNumbers()]);
+        await expectAligned(view, 1, CODEMIRROR_LINE_PADDING);
+        await expectAligned(view, 2, JOPLIN_BLOCK_QUOTE_PADDING);
+    });
+
+    it('updates base padding on a full-viewport list when a gutter is toggled on', async () => {
+        const gutter = new Compartment();
+        const fullViewportList = Array.from({ length: 12 }, (_, index) => `- Item ${index + 1} ${CONTENT}`).join('\n');
+        const view = joplinView(fullViewportList, '"Roboto"', [gutter.of([])]);
+
+        await expectAligned(view, 1, JOPLIN_LINE_PADDING);
+
+        view.dispatch({ effects: gutter.reconfigure(lineNumbers()) });
+        await afterMeasureCycle(view);
+        await expectAligned(view, 1, CODEMIRROR_LINE_PADDING);
     });
 });

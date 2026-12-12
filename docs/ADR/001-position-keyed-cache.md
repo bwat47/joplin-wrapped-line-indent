@@ -14,7 +14,7 @@ Soft-wrapped lines need a hanging indent aligned past any list marker, blockquot
 
 ## Decision
 
-A **position-keyed primary cache** (`${line.from}:${prefix.text}`) combined with a **prefix-keyed fallback cache** (keyed by normalized prefix text, with task-list checkboxes canonicalized to `[ ]`).
+A **position-keyed primary cache** (keyed by `line.from`, each entry tagged with its normalized prefix text) combined with a **prefix-keyed fallback cache** (keyed by normalized prefix text, with task-list checkboxes canonicalized to `[ ]`). See the 2026-12-12 amendment for how primary keys follow edits.
 
 ---
 
@@ -60,7 +60,7 @@ Decoration rebuilding iterates only visible lines (`O(V)`, not `O(N)`), so even 
 
 ### Controlled cache growth
 
-`pruneMeasuredLineWidths` removes primary cache entries for lines no longer visible after each `buildDecorations` call. The fallback cache is intentionally not pruned — it's small (one entry per distinct prefix pattern) and serves as the warm-start approximation for lines re-entering the viewport.
+`pruneMeasurementCaches` removes per-line primary cache entries (each holding the line's width and base padding) for lines no longer visible after each `buildDecorations` call. The fallback cache is intentionally not pruned — it's small (one entry per distinct prefix pattern) and serves as the warm-start approximation for lines re-entering the viewport.
 
 ### Explicit invalidation
 
@@ -68,11 +68,11 @@ The `measurementSignature` — a composite of `defaultCharacterWidth`, `defaultL
 
 ### Live measurement queue
 
-The plugin registers one persistent measure request whose read phase measures whatever `pendingMeasurements` holds at that moment. CodeMirror runs the read phase after every plugin update, so the queue always matches the current document and viewport, and pixel widths from an old layout cannot be applied to a new document state.
+The plugin registers one persistent measure request whose read phase measures whatever `visibleTargets` holds at that moment (all visible lines when `remeasureVisibleLines` is set, or only unmeasured lines otherwise). CodeMirror runs the read phase after every plugin update, so the targets always match the current document and viewport, and pixel widths from an old layout cannot be applied to a new document state.
 
 ### Remeasuring visible lines
 
-Every editor update queues all visible prefixed lines in `pendingMeasurements` regardless of primary cache state, because Joplin can change how a prefix renders without changing the document. Only the plugin's own `measurementsChanged` refresh is limited to lines without a measurement, so applying measured widths cannot start another round.
+Every editor update sets `remeasureVisibleLines` so all visible prefixed lines in `visibleTargets` are remeasured regardless of primary cache state, because Joplin can change how a prefix renders without changing the document. Only the plugin's own `measurementsChanged` refresh is limited to lines without a measurement, so applying measured widths cannot start another round.
 
 ### Single retry budget
 
@@ -92,4 +92,19 @@ When `coordsAtPos` returns null (layout not yet stable), `needsRetry` is set and
 **Negative:**
 
 - Lines scrolling off-screen lose their primary cache entry and require a re-measurement round-trip on return (covered by the fallback, but a cost prefix-only caching doesn't incur).
-- The fallback cascade (`measuredWidth ?? fallbackWidth ?? estimatedWidth`) in `addDecorationsForLine` must be understood by maintainers. Incorrect changes to cache key normalization (e.g. the checkbox pattern) can silently reintroduce flicker.
+- The fallback cascade (own measurement, then fallback measurement) in `addDecorationsForLine` must be understood by maintainers. Incorrect changes to cache key normalization (e.g. the checkbox pattern) can silently reintroduce flicker.
+
+---
+
+## Amendment (2026-12-12): primary keys follow edits
+
+Primary cache keys are now mapped through each document change (`mapLineMeasurements`), so lines shifted by an edit keep their exact measurement instead of missing on every keystroke. A line start follows the text after it, and starts whose first character is deleted are dropped. A lookup also requires the stored prefix to match, so a line whose prefix was edited is measured again.
+
+This narrows the fallback cache's role described under "Why the fallback cache is load-bearing". Since measured widths are applied in a microtask before paint (v1.2.1), a fallback miss no longer shows as a visible snap. The fallback now matters for:
+
+- Lines scrolling into the viewport, whose primary entries were pruned. A missing or wrong width there changes line heights above CodeMirror's scroll anchor, after its measure loop has already corrected the scroll position.
+- New lines and changed prefixes, such as a split list item or an indent change.
+
+The character-width estimate that used to back the fallback for never-measured prefixes was removed for the same reason: its value never reached the screen. The fallback cache now stores base padding alongside width, which also removed the shared default line padding the estimate needed.
+
+Before this change, every keystroke left the visible lines below the edit without a primary entry, so each remeasure reported a change and dispatched a `measurementsChanged` refresh. Mapped keys let that remeasure confirm the existing values without a refresh.

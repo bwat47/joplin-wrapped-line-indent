@@ -1,7 +1,7 @@
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
-import { forceParsing, syntaxTreeAvailable } from '@codemirror/language';
+import { codeFolding, foldEffect, forceParsing, syntaxTreeAvailable, unfoldEffect } from '@codemirror/language';
 import { Compartment, EditorState, StateEffect, type ChangeSpec, type Extension } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { Decoration, EditorView } from '@codemirror/view';
 import { vi, type MockInstance } from 'vitest';
 
 import type { CodeMirrorControl } from 'api/types';
@@ -10,9 +10,7 @@ import {
     findIndentPrefix,
     getLineDecorationStyle,
     getTabReplacementWidth,
-    isBlockCodeNode,
     isFullDocumentReplace,
-    isHorizontalRuleNode,
     wrappedLineIndentExtension,
 } from './cm6IndentPlugin';
 
@@ -45,16 +43,15 @@ const createTransaction = (doc: string, changes?: ChangeSpec) => {
 
 const prefixTexts = (doc: string): (string | null)[] => {
     const state = EditorState.create({ doc, extensions: [markdown({ base: markdownLanguage })] });
-    return Array.from(
-        { length: state.doc.lines },
-        (_, index) => findIndentPrefix(state, state.doc.line(index + 1))?.text ?? null
-    );
+    return Array.from({ length: state.doc.lines }, (_, index) => findIndentPrefix(state, state.doc.line(index + 1)));
 };
 
 describe('wrappedLineIndentExtension', () => {
     let nextFrameId: number;
     let microtaskCallbacks: VoidFunction[];
     let coordsAtPosSpy: MockInstance<EditorView['coordsAtPos']>;
+    // jsdom has no canvas, so space widths are unavailable unless a test provides a context.
+    let getContextSpy: MockInstance<() => Partial<CanvasRenderingContext2D> | null>;
     let styleElement: HTMLStyleElement;
 
     const flushMicrotasks = () => {
@@ -83,6 +80,10 @@ describe('wrappedLineIndentExtension', () => {
             return { left, right: left, top: 0, bottom: 16 };
         });
 
+        getContextSpy = (
+            vi.spyOn(HTMLCanvasElement.prototype, 'getContext') as unknown as typeof getContextSpy
+        ).mockReturnValue(null);
+
         styleElement = document.createElement('style');
         styleElement.textContent = '.cm-editor .cm-line { padding-left: 10px !important; }';
         document.head.append(styleElement);
@@ -90,6 +91,7 @@ describe('wrappedLineIndentExtension', () => {
 
     afterEach(() => {
         coordsAtPosSpy.mockRestore();
+        getContextSpy.mockRestore();
         styleElement.remove();
         document.body.replaceChildren();
         vi.unstubAllGlobals();
@@ -136,14 +138,15 @@ describe('wrappedLineIndentExtension', () => {
         const view = createView('- first item\n- second item');
         flushMeasureCycle(view);
 
-        const plugin = view.plugin(wrappedLineIndentExtension);
-        (
-            plugin as unknown as {
-                linePadding: { status: 'unknown' | 'stale' | 'measured'; value: number };
-                requestMeasure(): void;
-            }
-        ).linePadding = { status: 'stale', value: 10 };
-        (plugin as unknown as { requestMeasure(): void }).requestMeasure();
+        // Force the base padding to be read again while every visible line carries inline padding.
+        const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
+            basePaddingsByClass: Map<string, number>;
+            remeasureVisibleLines: boolean;
+            requestMeasure(): void;
+        };
+        plugin.basePaddingsByClass.clear();
+        plugin.remeasureVisibleLines = true;
+        plugin.requestMeasure();
         flushMeasureCycle(view);
 
         const lineElements = [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')];
@@ -512,18 +515,63 @@ describe('wrappedLineIndentExtension', () => {
         flushMeasureCycle(view);
 
         const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
-            fallbackPrefixWidths: Map<string, number>;
-            measuredLineWidths: Map<string, number>;
+            fallbackMeasurements: Map<string, { basePadding: number; width: number }>;
+            measuredLines: Map<number, { basePadding: number; fallbackKey: string; width: number }>;
         };
-        expect(plugin.measuredLineWidths.size).toBe(1);
-        expect(plugin.fallbackPrefixWidths.size).toBe(1);
+        expect(plugin.measuredLines.size).toBe(1);
+        expect(plugin.fallbackMeasurements.size).toBe(1);
 
         view.dispatch({
             changes: { from: view.state.doc.line(1).to, insert: 'x' },
         });
 
-        expect(plugin.measuredLineWidths.size).toBe(1);
-        expect(plugin.fallbackPrefixWidths.size).toBe(1);
+        expect(plugin.measuredLines.size).toBe(1);
+        expect(plugin.fallbackMeasurements.size).toBe(1);
+
+        view.destroy();
+    });
+
+    it('does not refresh when an edit shifts measured lines without changing their widths', () => {
+        const view = createView('- first item\n- second item\n- third item');
+        flushMeasureCycle(view);
+
+        const dispatchSpy = vi.spyOn(view, 'dispatch');
+        view.dispatch({ changes: { from: view.state.doc.line(1).to, insert: 'x' } });
+        dispatchSpy.mockClear();
+        flushMeasureCycle(view);
+
+        expect(dispatchSpy).not.toHaveBeenCalled();
+
+        dispatchSpy.mockRestore();
+        view.destroy();
+    });
+
+    it('keeps exact measurements with their lines across inserted and deleted lines', () => {
+        const view = createView('  - first item\n  - second item\n  - third item');
+        const secondLineFrom = view.state.doc.line(2).from;
+        coordsAtPosSpy.mockImplementation((position) => {
+            const line = view.state.doc.lineAt(position);
+            const offset = position - line.from;
+            // The second line renders its prefix wider than the shared fallback width,
+            // which the third line sets because it is measured last.
+            const scale = line.from === secondLineFrom ? 12 : 8;
+            return { left: offset * scale, right: offset * scale, top: 0, bottom: 16 };
+        });
+        flushMeasureCycle(view);
+        coordsAtPosSpy.mockReturnValue(null);
+
+        const paddings = () =>
+            [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')].map(
+                (line) => line.style.paddingLeft
+            );
+
+        // Enter at the start of the second line moves its measurement down with its content.
+        view.dispatch({ changes: { from: secondLineFrom, insert: '\n' } });
+        expect(paddings()).toEqual(['42px', '58px', '42px']);
+
+        // Deleting the first line drops its measurement and shifts the rest up.
+        view.dispatch({ changes: { from: 0, to: view.state.doc.line(2).from } });
+        expect(paddings()).toEqual(['58px', '42px']);
 
         view.destroy();
     });
@@ -534,22 +582,22 @@ describe('wrappedLineIndentExtension', () => {
         flushMeasureCycle(view);
 
         const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
-            fallbackPrefixWidths: Map<string, number>;
-            measuredLineWidths: Map<string, number>;
+            fallbackMeasurements: Map<string, { basePadding: number; width: number }>;
+            measuredLines: Map<number, { basePadding: number; fallbackKey: string; width: number }>;
         };
-        expect(plugin.measuredLineWidths.size).toBe(1);
-        expect(plugin.fallbackPrefixWidths.size).toBe(1);
+        expect(plugin.measuredLines.size).toBe(1);
+        expect(plugin.fallbackMeasurements.size).toBe(1);
 
         view.dispatch({
             changes: { from: 0, to: view.state.doc.length, insert: '  - replacement item' },
         });
 
-        expect(plugin.measuredLineWidths.size).toBe(0);
-        expect(plugin.fallbackPrefixWidths.size).toBe(0);
+        expect(plugin.measuredLines.size).toBe(0);
+        expect(plugin.fallbackMeasurements.size).toBe(0);
 
         flushMeasureCycle(view);
-        expect(plugin.measuredLineWidths.size).toBe(1);
-        expect(plugin.fallbackPrefixWidths.size).toBe(1);
+        expect(plugin.measuredLines.size).toBe(1);
+        expect(plugin.fallbackMeasurements.size).toBe(1);
 
         view.destroy();
     });
@@ -560,66 +608,32 @@ describe('wrappedLineIndentExtension', () => {
         flushMeasureCycle(view);
 
         const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
-            measuredLineWidths: Map<string, number>;
+            measuredLines: Map<number, { basePadding: number; fallbackKey: string; width: number }>;
         };
-        plugin.measuredLineWidths.set('999:  - ', 40);
+        plugin.measuredLines.set(5, { basePadding: 6, fallbackKey: '  - ', width: 40 });
 
-        view.dispatch({ selection: { anchor: view.state.doc.line(1).to } });
+        view.dispatch({ changes: { from: view.state.doc.line(1).to, insert: '!' } });
 
-        expect([...plugin.measuredLineWidths.keys()]).toEqual(['0:  - ']);
+        expect([...plugin.measuredLines.keys()]).toEqual([0]);
 
         view.destroy();
     });
 
-    it('keeps list lines decorated immediately after indenting to an unmeasured prefix', () => {
+    it('decorates a newly indented prefix in the measure cycle after the edit', () => {
         const view = createView('- item');
         flushMeasureCycle(view);
 
         view.dispatch({
             changes: { from: view.state.doc.line(1).from, insert: '  ' },
         });
+        flushMeasureCycle(view);
 
-        expect(view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')).toHaveLength(1);
+        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.paddingLeft).toBe('42px');
 
         view.destroy();
     });
 
-    it('uses cached measured space width for a newly deeper space indent', () => {
-        // Stays below four spaces so the line remains a paragraph, not an indented code block.
-        const view = createView(' first item');
-
-        Object.defineProperty(view, 'defaultCharacterWidth', {
-            configurable: true,
-            value: 8,
-        });
-
-        coordsAtPosSpy.mockImplementation((position) => {
-            const line = view.state.doc.lineAt(position);
-            const offset = position - line.from;
-            const leadingSpaces = /^ */.exec(line.text)?.[0].length ?? 0;
-            const left = Math.min(offset, leadingSpaces) * 6 + Math.max(0, offset - leadingSpaces) * 8;
-
-            return { left, right: left, top: 0, bottom: 16 };
-        });
-
-        flushMeasureCycle(view);
-        flushMeasureCycle(view);
-        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.paddingLeft).toBe('16px');
-
-        view.dispatch({
-            changes: { from: view.state.doc.line(1).from, insert: '  ' },
-        });
-
-        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.paddingLeft).toBe('28px');
-
-        flushMeasureCycle(view);
-        flushMeasureCycle(view);
-        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.paddingLeft).toBe('28px');
-
-        view.destroy();
-    });
-
-    it('uses a fallback estimate when one visible line is temporarily unavailable', () => {
+    it('uses the fallback measurement when one visible line is temporarily unavailable', () => {
         const view = createView('  - first item\n  - second item');
         const secondLine = view.state.doc.line(2);
 
@@ -691,6 +705,41 @@ describe('wrappedLineIndentExtension', () => {
         view.destroy();
     });
 
+    it('sizes tab widgets to the font space width and corrects the prefix width in the same pass', () => {
+        getContextSpy.mockReturnValue({ font: '', measureText: () => ({ width: 5 }) as TextMetrics });
+        const view = createView('- parent\n\tcontinuation paragraph', [
+            EditorState.tabSize.of(4),
+            // jsdom computes only declared styles, so give the tab widget a font directly.
+            EditorView.theme({ '.cm-tab': { font: '16px serif' } }),
+        ]);
+        // Render the tab prefix as wide as its widget currently is.
+        coordsAtPosSpy.mockImplementation((position) => {
+            const line = view.state.doc.lineAt(position);
+            const tab =
+                line.number === 2 && position > line.from
+                    ? view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent-tab')
+                    : null;
+            const left = tab ? Number.parseFloat(tab.style.width) : (position - line.from) * 8;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+        const dispatchSpy = vi.spyOn(view, 'dispatch');
+
+        flushMeasureCycle(view);
+
+        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent-tab')?.style.width).toBe('20px');
+        expect(view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')[1]?.style.paddingLeft).toBe('30px');
+        expect(dispatchSpy).toHaveBeenCalledTimes(1);
+
+        // The remeasure with resized widgets confirms the corrected width.
+        view.dispatch({ selection: { anchor: 0 } });
+        dispatchSpy.mockClear();
+        flushMeasureCycle(view);
+        expect(dispatchSpy).not.toHaveBeenCalled();
+
+        dispatchSpy.mockRestore();
+        view.destroy();
+    });
+
     it('coalesces measured widths into one microtask refresh without another animation frame', () => {
         const view = createView('- item');
         const dispatchSpy = vi.spyOn(view, 'dispatch');
@@ -747,7 +796,7 @@ describe('wrappedLineIndentExtension', () => {
         });
 
         flushMeasureCycle(view);
-        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.paddingLeft).toBe('38px');
+        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')).toBeNull();
         expect(dispatchSpy).toHaveBeenCalledTimes(1);
 
         measurementAvailable = true;
@@ -808,7 +857,7 @@ describe('wrappedLineIndentExtension', () => {
 
         flushMeasureCycle(view);
         expect(dispatchSpy).toHaveBeenCalledTimes(1);
-        expect(view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')).toHaveLength(1);
+        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')).toBeNull();
 
         flushMeasureCycle(view);
         expect(dispatchSpy).toHaveBeenCalledTimes(1);
@@ -880,6 +929,281 @@ describe('wrappedLineIndentExtension', () => {
         expect(dispatchSpy).not.toHaveBeenCalled();
 
         dispatchSpy.mockRestore();
+        view.destroy();
+    });
+
+    it('divides measured prefix widths by view.scaleX', () => {
+        const scaleXSpy = vi.spyOn(EditorView.prototype, 'scaleX', 'get').mockReturnValue(2);
+        const view = createView('  - item');
+        coordsAtPosSpy.mockImplementation((position) => {
+            const left = position * 16;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+
+        flushMeasureCycle(view);
+
+        const lineElement = view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent');
+        expect(lineElement?.style.paddingLeft).toBe('42px');
+        expect(lineElement?.style.textIndent).toBe('-32px');
+
+        scaleXSpy.mockRestore();
+        view.destroy();
+    });
+
+    it('skips non-positive scaleX and non-positive corrected tab widths instead of caching invalid values', () => {
+        const scaleXSpy = vi.spyOn(EditorView.prototype, 'scaleX', 'get').mockReturnValue(0);
+        const view = createView('- parent\n\tcontinuation paragraph', [
+            EditorState.tabSize.of(4),
+            EditorView.theme({ '.cm-tab': { font: '16px serif' } }),
+        ]);
+        coordsAtPosSpy.mockImplementation(() => ({ left: 0, right: 0, top: 0, bottom: 16 }));
+
+        flushMeasureCycle(view);
+
+        expect(view.dom.querySelector('.cm-wrapped-line-indent')).toBeNull();
+        const tabWidth = view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent-tab')?.style.width ?? '';
+        expect(Number.isFinite(Number.parseFloat(tabWidth))).toBe(true);
+
+        scaleXSpy.mockReturnValue(1);
+        getContextSpy.mockReturnValue({ font: '', measureText: () => ({ width: 2 }) as TextMetrics });
+        // Report a smaller rendered width than the initial widget width so the correction goes <= 0.
+        coordsAtPosSpy.mockImplementation((position) => {
+            const line = view.state.doc.lineAt(position);
+            const left = position === line.from ? 0 : line.number === 1 ? 16 : 4;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+
+        view.dispatch({ selection: { anchor: 0 } });
+        flushMeasureCycle(view);
+
+        expect(view.dom.querySelectorAll('.cm-wrapped-line-indent')).toHaveLength(1);
+
+        scaleXSpy.mockRestore();
+        view.destroy();
+    });
+
+    it('ignores subpixel measurement jitter within epsilon', () => {
+        const view = createView('- item');
+        flushMeasureCycle(view);
+
+        const dispatchSpy = vi.spyOn(view, 'dispatch');
+        coordsAtPosSpy.mockImplementation((position) => {
+            const left = position === 0 ? 0 : position * 8 + 0.2;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+
+        view.dispatch({ selection: { anchor: 3 } });
+        dispatchSpy.mockClear();
+        flushMeasureCycle(view);
+
+        expect(dispatchSpy).not.toHaveBeenCalled();
+        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.textIndent).toBe('-16px');
+
+        coordsAtPosSpy.mockImplementation((position) => {
+            const left = position === 0 ? 0 : position * 8 + 0.5;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+
+        view.dispatch({ selection: { anchor: 4 } });
+        dispatchSpy.mockClear();
+        flushMeasureCycle(view);
+
+        expect(dispatchSpy).toHaveBeenCalledTimes(1);
+        expect(view.dom.querySelector<HTMLElement>('.cm-wrapped-line-indent')?.style.textIndent).toBe('-16.5px');
+
+        dispatchSpy.mockRestore();
+        view.destroy();
+    });
+
+    it('keeps the fallback consistent with the line width retained within epsilon', () => {
+        const view = createView('- first\n- second\nplain text');
+        coordsAtPosSpy.mockImplementation((position) => {
+            const line = view.state.doc.lineAt(position);
+            const left = position === line.from ? 0 : 16;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+        flushMeasureCycle(view);
+
+        // The first line changes beyond epsilon; the second jitters within it and keeps 16px.
+        coordsAtPosSpy.mockImplementation((position) => {
+            const line = view.state.doc.lineAt(position);
+            const left = position === line.from ? 0 : line.number === 1 ? 16.5 : 16.2;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+        view.dispatch({ selection: { anchor: 3 } });
+        flushMeasureCycle(view);
+
+        // Keep the new line unmeasured so it shows the fallback, last set by the second line.
+        coordsAtPosSpy.mockReturnValue(null);
+        view.dispatch({ changes: { from: view.state.doc.line(3).from, insert: '- ' } });
+
+        expect(
+            [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')].map((line) => line.style.textIndent)
+        ).toEqual(['-16.5px', '-16px', '-16px']);
+
+        view.destroy();
+    });
+
+    it('does not refresh when lines with a shared fallback prefix keep their exact widths', () => {
+        const view = createView('> - active item\n> - hidden item');
+        const firstLine = view.state.doc.line(1);
+        const secondLine = view.state.doc.line(2);
+
+        coordsAtPosSpy.mockImplementation((position) => {
+            if (position <= firstLine.to) {
+                const left = (position - firstLine.from) * 8;
+                return { left, right: left, top: 0, bottom: 16 };
+            }
+
+            const left = (position - secondLine.from) * 4;
+            return { left, right: left, top: 16, bottom: 32 };
+        });
+
+        flushMeasureCycle(view);
+
+        const dispatchSpy = vi.spyOn(view, 'dispatch');
+        view.dispatch({ selection: { anchor: firstLine.to } });
+        dispatchSpy.mockClear();
+        flushMeasureCycle(view);
+
+        expect(dispatchSpy).not.toHaveBeenCalled();
+
+        dispatchSpy.mockRestore();
+        view.destroy();
+    });
+
+    it('measures base padding per line class when themed blockquotes share a document with lists', () => {
+        styleElement.textContent =
+            '.cm-editor .cm-line { padding-left: 10px !important; } .cm-editor .cm-line.cm-blockQuote { padding-left: 4px !important; }';
+
+        const blockQuoteDecorations = EditorView.decorations.of((view) => {
+            const quoteLine = view.state.doc.line(2);
+            return Decoration.set([Decoration.line({ attributes: { class: 'cm-blockQuote' } }).range(quoteLine.from)]);
+        });
+        const view = createView('- list item\n> quoted item', [blockQuoteDecorations]);
+
+        flushMeasureCycle(view);
+
+        const lineElements = [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')];
+        expect(lineElements.map((lineElement) => lineElement.style.paddingLeft)).toEqual(['26px', '20px']);
+        expect(lineElements.map((lineElement) => lineElement.style.textIndent)).toEqual(['-16px', '-16px']);
+
+        view.destroy();
+    });
+
+    it('updates base padding when all visible lines are decorated and line padding changes', () => {
+        const view = createView('- first item\n- second item');
+        flushMeasureCycle(view);
+
+        expect(
+            [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')].map((line) => line.style.paddingLeft)
+        ).toEqual(['26px', '26px']);
+
+        styleElement.textContent = '.cm-editor .cm-line { padding-left: 6px !important; }';
+        view.dispatch({ effects: StateEffect.appendConfig.of([]) });
+        flushMeasureCycle(view);
+
+        expect(
+            [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')].map((line) => line.style.paddingLeft)
+        ).toEqual(['22px', '22px']);
+
+        view.destroy();
+    });
+
+    it('reuses cached base padding on selection updates instead of rereading line styles', () => {
+        const view = createView('- first item\n- second item');
+        flushMeasureCycle(view);
+
+        const styleObserver = new MutationObserver(() => {});
+        styleObserver.observe(view.contentDOM, { attributeFilter: ['style'], subtree: true });
+        view.dispatch({ selection: { anchor: 4 } });
+        flushMeasureCycle(view);
+
+        expect(styleObserver.takeRecords()).toEqual([]);
+        expect(
+            [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')].map((line) => line.style.paddingLeft)
+        ).toEqual(['26px', '26px']);
+
+        styleObserver.disconnect();
+        view.destroy();
+    });
+
+    it('reuses cached base padding on document edits instead of rereading line styles', () => {
+        const view = createView('- first item\n- second item');
+        view.dispatch({ selection: { anchor: 4 } });
+        flushMeasureCycle(view);
+
+        const getComputedStyleSpy = vi.spyOn(window, 'getComputedStyle');
+        view.dispatch({ changes: { from: 4, insert: 'x' } });
+        flushMeasureCycle(view);
+
+        const lineStyleReads = getComputedStyleSpy.mock.calls.filter(([element]) =>
+            element.classList.contains('cm-line')
+        );
+        expect(lineStyleReads).toEqual([]);
+        expect(
+            [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')].map((line) => line.style.paddingLeft)
+        ).toEqual(['26px', '26px']);
+
+        getComputedStyleSpy.mockRestore();
+        view.destroy();
+    });
+
+    it('reads all prefix coordinates before toggling inline padding styles on a cache miss', () => {
+        const view = createView('- first item\n> quoted item');
+        flushMeasureCycle(view);
+
+        const styleObserver = new MutationObserver(() => {});
+        styleObserver.observe(view.contentDOM, { attributeFilter: ['style'], subtree: true });
+
+        const styleMutationCountsDuringCoordsReads: number[] = [];
+        coordsAtPosSpy.mockImplementation((position) => {
+            styleMutationCountsDuringCoordsReads.push(styleObserver.takeRecords().length);
+            const left = position * 8;
+            return { left, right: left, top: 0, bottom: 16 };
+        });
+
+        view.dispatch({ effects: StateEffect.appendConfig.of([]) });
+        flushMeasureCycle(view);
+
+        expect(styleMutationCountsDuringCoordsReads.length).toBeGreaterThanOrEqual(4);
+        expect(styleMutationCountsDuringCoordsReads.every((count) => count === 0)).toBe(true);
+        expect(styleObserver.takeRecords().length).toBeGreaterThan(0);
+
+        styleObserver.disconnect();
+        view.destroy();
+    });
+
+    it('skips rebuilding decorations on pure selection updates when measurements do not change', () => {
+        const view = createView('- item with wrapped content');
+        flushMeasureCycle(view);
+
+        const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
+            buildDecorations(): unknown;
+        };
+        const buildDecorationsSpy = vi.spyOn(plugin, 'buildDecorations');
+
+        view.dispatch({ selection: { anchor: 4 } });
+        flushMeasureCycle(view);
+
+        expect(buildDecorationsSpy).not.toHaveBeenCalled();
+
+        buildDecorationsSpy.mockRestore();
+        view.destroy();
+    });
+
+    it('rebuilds decorations when a folded range intersects or uncovers a prefix', () => {
+        const view = createView('- item with wrapped content', [codeFolding()]);
+        flushMeasureCycle(view);
+
+        expect(view.dom.querySelector('.cm-wrapped-line-indent')).not.toBeNull();
+
+        view.dispatch({ effects: foldEffect.of({ from: 0, to: 4 }) });
+        expect(view.dom.querySelector('.cm-wrapped-line-indent')).toBeNull();
+
+        view.dispatch({ effects: unfoldEffect.of({ from: 0, to: 4 }) });
+        expect(view.dom.querySelector('.cm-wrapped-line-indent')).not.toBeNull();
+
         view.destroy();
     });
 });
@@ -973,30 +1297,5 @@ describe('getTabReplacementWidth', () => {
 describe('getLineDecorationStyle', () => {
     it('preserves the editor line padding when adding wrapped indent padding', () => {
         expect(getLineDecorationStyle(24, 10)).toBe('padding-left: 34px; text-indent: -24px;');
-    });
-});
-
-describe('isBlockCodeNode', () => {
-    it('does not treat inline code syntax nodes as block code', () => {
-        expect(isBlockCodeNode('InlineCode')).toBe(false);
-        expect(isBlockCodeNode('CodeText')).toBe(false);
-        expect(isBlockCodeNode('CodeMark')).toBe(false);
-    });
-
-    it('recognizes block code syntax nodes', () => {
-        expect(isBlockCodeNode('CodeBlock')).toBe(true);
-        expect(isBlockCodeNode('FencedCode')).toBe(true);
-        expect(isBlockCodeNode('CodeInfo')).toBe(true);
-    });
-});
-
-describe('isHorizontalRuleNode', () => {
-    it('recognizes horizontal rule syntax nodes', () => {
-        expect(isHorizontalRuleNode('HorizontalRule')).toBe(true);
-    });
-
-    it('does not treat list syntax nodes as horizontal rules', () => {
-        expect(isHorizontalRuleNode('BulletList')).toBe(false);
-        expect(isHorizontalRuleNode('ListMark')).toBe(false);
     });
 });
