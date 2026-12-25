@@ -25,10 +25,23 @@ import type { CodeMirrorControl, MarkdownEditorContentScriptModule } from 'api/t
 const WRAPPED_LINE_CLASS = 'cm-wrapped-line-indent';
 // Distinguishes prefix tab widgets from native tabs, which CodeMirror also renders as `.cm-tab`.
 const TAB_WIDGET_CLASS = 'cm-wrapped-line-indent-tab';
+const FIRST_WORD_CLASS = 'cm-wrapped-line-indent-first-word';
+/**
+ * Matches the text after a prefix up to its first natural break opportunity: whitespace, a
+ * hyphen, or a CJK character. Leading hyphens are included.
+ *
+ * Examples:
+ * - `https://example.com/a-b text` → `https://example.com/a`
+ * - `--option value` → `--option`
+ * - `Joplin笔记` → `Joplin`; `笔记` → no match
+ */
+const FIRST_WORD_PATTERN = /^-*[^\s\-\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+/u;
 const TASK_LIST_CHECKBOX_PATTERN = /\[[ xX]\]/;
 const INDENT_PREFIX_MARK_NODES = new Set(['QuoteMark', 'ListMark', 'TaskMarker']);
 const INDENT_EXCLUDED_NODES = new Set(['CodeBlock', 'FencedCode', 'CodeInfo', 'HorizontalRule']);
 const MEASUREMENT_EPSILON = 0.25;
+
+const firstWordDecoration = Decoration.mark({ class: FIRST_WORD_CLASS });
 
 const measurementsChanged = StateEffect.define<void>();
 
@@ -576,6 +589,11 @@ class WrappedLineIndentPlugin implements PluginValue {
         const scaleX = this.view.scaleX > 0 ? this.view.scaleX : 1;
         const tabSpaceWidth = display?.tabSpaceWidth ?? this.view.defaultCharacterWidth / scaleX;
         const tabColumns = addTabReplacementDecorations(builder, line, prefix, this.view.state.tabSize, tabSpaceWidth);
+        const firstWord = FIRST_WORD_PATTERN.exec(line.text.slice(prefix.length));
+        if (firstWord) {
+            builder.add(prefixTo, prefixTo + firstWord[0].length, firstWordDecoration);
+        }
+
         this.visibleTargets.set(line.from, { fallbackKey, tabColumns, tabSpaceWidth, to: prefixTo });
         return true;
     }
@@ -728,6 +746,9 @@ export const wrappedLineIndentExtension = ViewPlugin.fromClass(WrappedLineIndent
             // text-indent, which shifts their glyphs and distorts coordsAtPos.
             // :where() keeps specificity low so widgets can still set their own indent.
             [`& :where(.${WRAPPED_LINE_CLASS} *)`]: { textIndent: '0' },
+            // The prefix's trailing space is a break opportunity, so a word too long for the row
+            // would otherwise drop below its marker instead of breaking beside it.
+            [`& .${FIRST_WORD_CLASS}`]: { wordBreak: 'break-all' },
         }),
 });
 

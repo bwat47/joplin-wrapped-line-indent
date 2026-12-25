@@ -166,6 +166,13 @@ async function expectAligned(
     expect(Math.abs(first.left - contentLeft)).toBeLessThanOrEqual(1);
 }
 
+function expectContentOnFirstRow(view: EditorView, lineNumber: number): void {
+    const line = view.state.doc.line(lineNumber);
+    const markerOffset = line.text.search(/\S/);
+    const markerTop = characterRect(view, line.from + markerOffset).top;
+    expect(Math.abs(firstContentRow(view, lineNumber).top - markerTop)).toBeLessThanOrEqual(1);
+}
+
 beforeAll(async () => {
     const fonts = await Promise.all([document.fonts.load('16px "Roboto"'), document.fonts.load('16px "Roboto Mono"')]);
     if (fonts.some((faces) => faces.length === 0)) {
@@ -188,6 +195,40 @@ afterEach(() => {
 });
 
 describe('hanging indentation in Chromium', () => {
+    it.each(['- ', '12. ', '- [ ] ', '> ', '- parent\n\t- '])(
+        'breaks a long first word beside its marker after %j',
+        async (prefix) => {
+            const view = createView(`${prefix}https://example.com/${'abcdefghij'.repeat(12)} tail`);
+            const lineNumber = view.state.doc.lines;
+            await expectAligned(view, lineNumber);
+            expectContentOnFirstRow(view, lineNumber);
+        }
+    );
+
+    it('breaks a long first word beside its marker when its opening markup is hidden', async () => {
+        const view = createView(`- **${'abcdefghij'.repeat(12)}**`, {
+            extensions: [EditorView.decorations.of(Decoration.set(Decoration.replace({}).range(2, 4)))],
+        });
+        await expect.poll(() => isLineDecorated(view, 1)).toBe(true);
+        const lineTop = characterRect(view, 0).top;
+        expect(Math.abs(characterRect(view, 5).top - lineTop)).toBeLessThanOrEqual(1);
+    });
+
+    it.each(['one ', '\u7b14\u8bb0', 'one-'])(
+        'keeps later words whole after a line starting with %j',
+        async (start) => {
+            const word = 'abcdefghijklmnopqrst';
+            const doc = `- ${start}${word} ${word}`;
+            // Wide enough for one whole word per row, but not for the start and a word together.
+            const view = createView(doc, { width: 230 });
+            await expectAligned(view);
+            const wordStart = doc.indexOf(word);
+            const lastLetter = wordStart + word.length - 1;
+            expect(characterRect(view, wordStart).top).toBeGreaterThan(characterRect(view, 2).top + 1);
+            expect(characterRect(view, lastLetter).top).toBe(characterRect(view, wordStart).top);
+        }
+    );
+
     it.each(['- ', '123. ', '- [ ] ', '> > ', '> - '])('aligns wrapped content after %j', async (prefix) => {
         await expectAligned(createView(prefix + CONTENT));
     });

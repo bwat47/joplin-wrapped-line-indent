@@ -22,6 +22,7 @@ To ensure accurate values for the indentation padding, the plugin measures the e
 - **Line measurement keys**: Exact measurements are keyed by line start and store the normalized prefix they were measured for. Document changes move the keys with `mapLineMeasurements`, so lines shifted by an edit keep their measurement; a lookup whose prefix no longer matches is a miss.
 - **Syntax exclusions**: Lines inside `CodeBlock`, `FencedCode`, `CodeInfo`, or `HorizontalRule` syntax nodes are skipped.
 - **Visible remeasurement**: `buildDecorations` runs only when the document, viewport, syntax tree, folded ranges, metrics, or measured widths change, recording all visible prefixed lines in `visibleTargets`. Every other editor update keeps the existing `DecorationSet` and still queues a remeasurement of `visibleTargets`; the plugin's own `measurementsChanged` refresh queues only lines that have no measurement yet.
+- **Long first words**: The text after a prefix, up to its first natural break opportunity (whitespace, hyphen, or CJK character), gets a mark with `word-break: break-all`. Without it, a word or URL too long for the row wraps at the prefix's trailing space and drops below its marker. Later text keeps the normal wrapping rules.
 - **Tab replacement**: Tabs in measured prefixes are replaced with `TabWidget` instances that provide stable, measurable tab widths.
 
 ### 3. Measurement Pipeline
