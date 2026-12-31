@@ -219,8 +219,9 @@ describe('hanging indentation in Chromium', () => {
         async (start) => {
             const word = 'abcdefghijklmnopqrst';
             const doc = `- ${start}${word} ${word}`;
-            // Wide enough for one whole word per row, but not for the start and a word together.
-            const view = createView(doc, { width: 230 });
+            // Fits one whole word per row, but not the start and a word together, whether the
+            // platform renders 9.6px or rounded 10px glyphs.
+            const view = createView(doc, { width: 240 });
             await expectAligned(view);
             const wordStart = doc.indexOf(word);
             const lastLetter = wordStart + word.length - 1;
