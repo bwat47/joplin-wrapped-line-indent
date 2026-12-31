@@ -553,6 +553,9 @@ describe('wrappedLineIndentExtension', () => {
         dispatchSpy.mockClear();
         flushMeasureCycle(view);
 
+        expect(
+            [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')].map((line) => line.style.textIndent)
+        ).toEqual(['-16px', '-16px', '-16px']);
         expect(dispatchSpy).not.toHaveBeenCalled();
 
         dispatchSpy.mockRestore();
@@ -931,6 +934,7 @@ describe('wrappedLineIndentExtension', () => {
         view.destroy();
     });
 
+    // fallow-ignore-next-line low-signal-test -- A pending measure must never dispatch after destruction.
     it('does not dispatch a refresh from a pending measure after plugin destruction', () => {
         const view = createView('- item');
         const dispatchSpy = vi.spyOn(view, 'dispatch');
@@ -1079,6 +1083,9 @@ describe('wrappedLineIndentExtension', () => {
         dispatchSpy.mockClear();
         flushMeasureCycle(view);
 
+        expect(
+            [...view.dom.querySelectorAll<HTMLElement>('.cm-wrapped-line-indent')].map((line) => line.style.textIndent)
+        ).toEqual(['-32px', '-16px']);
         expect(dispatchSpy).not.toHaveBeenCalled();
 
         dispatchSpy.mockRestore();
@@ -1192,13 +1199,19 @@ describe('wrappedLineIndentExtension', () => {
         flushMeasureCycle(view);
 
         const plugin = view.plugin(wrappedLineIndentExtension) as unknown as {
+            decorations: typeof Decoration.none;
             buildDecorations(): unknown;
         };
+        const initialDecorations = plugin.decorations;
+        coordsAtPosSpy.mockClear();
         const buildDecorationsSpy = vi.spyOn(plugin, 'buildDecorations');
 
         view.dispatch({ selection: { anchor: 4 } });
         flushMeasureCycle(view);
 
+        expect(coordsAtPosSpy).toHaveBeenCalledWith(0, 1);
+        expect(coordsAtPosSpy).toHaveBeenCalledWith(2, -1);
+        expect(plugin.decorations).toBe(initialDecorations);
         expect(buildDecorationsSpy).not.toHaveBeenCalled();
 
         buildDecorationsSpy.mockRestore();
