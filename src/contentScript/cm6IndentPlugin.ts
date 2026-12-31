@@ -2,6 +2,7 @@ import { foldedRanges, syntaxTree, syntaxTreeAvailable } from '@codemirror/langu
 import {
     countColumn,
     MapMode,
+    Prec,
     RangeSetBuilder,
     StateEffect,
     type ChangeDesc,
@@ -739,8 +740,10 @@ class WrappedLineIndentPlugin implements PluginValue {
 }
 
 export const wrappedLineIndentExtension = ViewPlugin.fromClass(WrappedLineIndentPlugin, {
-    decorations: (plugin) => plugin.decorations,
-    provide: () =>
+    provide: (plugin) => [
+        // Higher-precedence marks render innermost. This keeps the first-word mark inside Joplin's
+        // inline code span; outside, it would split the span and its border in two.
+        Prec.high(EditorView.decorations.of((view) => view.plugin(plugin)?.decorations ?? Decoration.none)),
         EditorView.theme({
             // Inline blocks, such as Joplin's hidden markup, inherit the line's negative
             // text-indent, which shifts their glyphs and distorts coordsAtPos.
@@ -750,6 +753,7 @@ export const wrappedLineIndentExtension = ViewPlugin.fromClass(WrappedLineIndent
             // would otherwise drop below its marker instead of breaking beside it.
             [`& .${FIRST_WORD_CLASS}`]: { wordBreak: 'break-all' },
         }),
+    ],
 });
 
 export default (): MarkdownEditorContentScriptModule => {

@@ -122,6 +122,19 @@ describe('wrappedLineIndentExtension', () => {
         expect(extensionGroups[0]).toBe(wrappedLineIndentExtension);
     });
 
+    it.each(['- ', '   '])('keeps inline code in one span after %j', (prefix) => {
+        const code = '`<add key="500" />`';
+        const doc = prefix + code;
+        const mark = Decoration.mark({ class: 'cm-inlineCode' }).range(prefix.length, doc.length);
+        const view = createView(doc, [EditorView.decorations.of(Decoration.set([mark]))]);
+
+        const spans = view.contentDOM.querySelectorAll('.cm-inlineCode');
+        expect(spans).toHaveLength(1);
+        expect(spans[0]?.textContent).toBe(code);
+        expect(spans[0]?.querySelector('.cm-wrapped-line-indent-first-word')?.textContent).toBe('`<add');
+        view.destroy();
+    });
+
     it('decorates list lines using measured editor padding and prefix width', () => {
         const view = createView('- item with wrapped content');
 
